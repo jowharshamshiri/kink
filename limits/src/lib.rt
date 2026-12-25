@@ -1,0 +1,61 @@
+// Copyright 2026 The kink contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A crate that proves of itself that it does nothing but allocate (`specs/Allows.antt`), and calls all of kink. Its proof
+//! fails if kink does not say the same of its own functions.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use kink::{Break, ClusterBreaker, Letters, LineRules, UNICODE_VERSION, breaks_before, clusters, line_breaks, words};
+
+pub fn version() -> u8 {
+    UNICODE_VERSION.0
+}
+
+/// The bytes of all clusters and words, which a loop goes over, and of those at the ends.
+pub fn parts(text: &str) -> usize {
+    let mut bytes: usize = 0;
+    for (_, cluster) in clusters(text) {
+        bytes = bytes.saturating_add(cluster.len());
+    }
+    for (_, cluster) in clusters(text).rev() {
+        bytes = bytes.saturating_add(cluster.len());
+    }
+    for (at, word) in words(text) {
+        bytes = bytes.saturating_add(word.len()).saturating_add(at);
+    }
+    if let Some((at, _)) = clusters(text).nth(20) {
+        bytes = bytes.saturating_add(at);
+    }
+    match clusters(text).next_back() {
+        Some((at, _)) => bytes.saturating_add(at),
+        None => bytes,
+    }
+}
+
+pub fn pushed(text: &str) -> usize {
+    let mut breaker = ClusterBreaker::new();
+    let mut count: usize = 0;
+    for c in text.chars() {
+        if breaker.push(c) {
+            count = count.saturating_add(1);
+        }
+    }
+    count
+}
+
+pub fn lines(text: &str) -> usize {
+    let rules = LineRules::new().letters(Letters::KeepTogether).small_kana(true).southeast_asian(true).objects(true);
+    let mut count: usize = 0;
+    for (_, kind) in rules.breaks(text) {
+        if kind == Break::Required {
+            count = count.saturating_add(1);
+        }
+    }
+    let mut each: Vec<(char, LineRules)> = Vec::new();
+    for c in text.chars() {
+        each.push((c, rules));
+    }
+    count.saturating_add(breaks_before(&each).len()).saturating_add(line_breaks(text).len())
+}

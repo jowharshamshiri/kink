@@ -1,0 +1,38 @@
+-- Copyright 2026 The kink contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.kink.crate.needs use
+    cluster-after_cluster-cluster-preserved-goal, cluster-last_cluster-cluster-init-goal, word-after_part-part-preserved-goal,
+    word-after_part-returns-then-class-eq2-clause-ends-goal
+from Rattle.kink.crate.proofs.Cutting use before_end, last_leaves, last_of_text, next_leaves
+from Rattle.kink.specs use Ends, IsBoundary
+from RattleGenerated.Prelude use length, take, ◌≡◌
+from std.Path use subst, sym
+
+pub mod Cutting
+
+pub ruleset default_tactic = (auto, before_end, last_leaves)
+
+pub cluster-after_cluster-cluster-preserved {𝓁} : cluster-after_cluster-cluster-preserved-goal {𝓁}
+cluster-after_cluster-cluster-preserved known =
+  (next_leaves _ _ _ _ _ known.cluster.invariant.0 known.next-2.ensures.value.lower known.in-Some-next.is, grind auto)
+
+pub cluster-last_cluster-cluster-init {𝓁} : cluster-last_cluster-cluster-init-goal {𝓁}
+cluster-last_cluster-cluster-init known =
+  let (at, kept) = last_of_text _ _ _ _ known.next_back-last.ensures.value.lower known.in-Some.is in
+  let same = known.chars-chars.ensures.same in
+  let left = known.borrow-next_back.new in
+  (subst (λ it. IsBoundary it (length left)) same at, subst (λ it. take (length left) it ≡ left) same kept, grind auto)
+
+pub word-after_part-part-preserved {𝓁} : word-after_part-part-preserved-goal {𝓁}
+word-after_part-part-preserved known =
+  (next_leaves _ _ _ _ _ known.part.invariant.0 known.next-c.ensures.value.lower known.in-Some-next.is, grind auto)
+
+pub word-after_part-returns-then-class-eq2-clause-ends {𝓁} : word-after_part-returns-then-class-eq2-clause-ends-goal {𝓁}
+word-after_part-returns-then-class-eq2-clause-ends known =
+  subst (Ends _) (sym known.as_str.ensures.value)
+    (next_leaves _ _ _ _ _ known.part.invariant.0 known.next-c.ensures.value.lower known.in-Some-next.is)

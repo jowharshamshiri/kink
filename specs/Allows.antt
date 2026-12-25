@@ -1,0 +1,12 @@
+-- Copyright 2026 The kink contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the functions may do beside giving their results: allocate. They read and write no file, clock or device.
+from Prim.Native.String use String
+from RattleDescriptions.Mode use Allowance, allocations
+from std.List use List, [], ◌∷◌
+
+abbrev pub allowances {𝓁} : List (String × Allowance {𝓁})
+allowances = [
+  ("", allocations),
+]

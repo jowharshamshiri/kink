@@ -1,0 +1,5 @@
+-- Copyright 2026 The kink contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The limits of the crate.
+pub mod Allows

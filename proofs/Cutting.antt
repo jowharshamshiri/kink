@@ -1,0 +1,46 @@
+-- Copyright 2026 The kink contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where a text may be cut in two: at each place that taking whole characters from an end of it leads to.
+
+from Rattle.core.specs.Lemmas.Text.Str use before_last, between, boundary_in_whole
+from Rattle.core.specs.Text.Str use IsBoundary, is_utf8
+from Rattle.core.specs.Text.Utf8 use IsFirst, IsLast, Takes, encode
+from Rattle.kink.specs use Ends
+from RattleGenerated.Prelude use List, Option, Some, length, min, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?-eq-none, lengths, take-length, take-take, take_left
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub before_end : (text rest : List ℕ) → Ends text rest → is_utf8 rest ≡ true → IsBoundary text (length text - length rest)
+before_end text rest (front, splits) is =
+  let at : length front ≡ length text - length rest = grind only (lengths, splits) in
+  subst (IsBoundary text) at (subst (λ it. IsBoundary it (length front)) (sym splits) (between front rest is))
+
+first_leaves : (text rest : List ℕ) (c : ℕ) (after : List ℕ) → Ends text rest → IsFirst rest c after → Ends text after
+first_leaves text rest c after (front, splits) first =
+  (front ++ encode c, splits ∙ ap (λ it. front ++ it) first.1 ∙ sym (append_assoc front (encode c) after))
+
+pub next_leaves : (text rest after : List ℕ) (found : Option ℕ) (c : ℕ)
+    → Ends text rest → Takes IsFirst rest found after → found ≡ Some c → Ends text after
+next_leaves text rest after found c ends takes is =
+  first_leaves text rest c after ends (subst (λ it. Takes IsFirst rest it after) is takes)
+
+pub last_leaves : (text front : List ℕ) (c : ℕ) (after : List ℕ)
+    → IsBoundary text (length front) → take (length front) text ≡ front → IsLast front c after
+    → IsBoundary text (length after) × (take (length after) text ≡ after)
+last_leaves text front c after ends is last =
+  let start : length front - length (encode c) ≡ length after = grind only (lengths, last.1) in
+  let within = subst (IsBoundary front) start (before_last front c after last) in
+  let shorter : length after ≤ length front = grind only (lengths, last.1) in
+  let in_front : take (length after) front ≡ after = ap (take (length after)) last.1 ∙ take_left after (encode c) in
+  let kept : take (length after) text ≡ after =
+    grind only (take-take (length after) (length front) text, is, in_front, shorter, min) in
+  (boundary_in_whole text (length after) (length front) (subst (λ it. IsBoundary it (length after)) (sym is) within) ends, kept)
+
+pub last_of_text : (text : List ℕ) (found : Option ℕ) (c : ℕ) (after : List ℕ)
+    → Takes IsLast text found after → found ≡ Some c
+    → IsBoundary text (length after) × (take (length after) text ≡ after)
+last_of_text text found c after takes is =
+  let whole : IsBoundary text (length text) = (omega, λ byte _ e. grind only (get_elem?-eq-none, e)) in
+  last_leaves text text c after whole (take-length text) (subst (λ it. Takes IsLast text it after) is takes)

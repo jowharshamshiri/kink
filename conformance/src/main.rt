@@ -1,0 +1,337 @@
+// Copyright 2026 The kink contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Compares kink with the files of the Unicode Character Database that fetch.sh puts in the folder named by the argument: its tables
+//! for every character, and every case of GraphemeBreakTest.txt, WordBreakTest.txt and LineBreakTest.txt. Then it compares kink with itself
+//! on random texts, and times it on texts that make a rule look far. It shares no code with table/, which made the tables.
+//!
+//! `tables.rt` and `lookup.rt` here are links to those of src/, since a user of kink does not see them.
+
+#![dialect(Rust)]
+
+mod lookup;
+mod tables;
+
+use kink::*;
+use lookup::Record;
+use std::collections::BTreeMap;
+use std::process::ExitCode;
+use std::time::Instant;
+
+/// Where the files are, and how many comparisons of each kind were made and how many failed.
+struct State {
+    folder: String,
+    checked: BTreeMap<&'static str, (usize, usize)>,
+}
+
+impl State {
+    fn read(&self, file: &str) -> String {
+        std::fs::read_to_string(format!("{}/{file}", self.folder)).expect(file)
+    }
+
+    /// Counts a comparison, and says which failed, up to ten of a kind.
+    fn check(&mut self, what: &'static str, is_right: bool, about: impl Fn() -> String) {
+        let (count, wrong) = self.checked.entry(what).or_insert((0, 0));
+        *count += 1;
+        if !is_right {
+            *wrong += 1;
+            if *wrong <= 10 {
+                println!("{what}: {}", about());
+            }
+        }
+    }
+
+    /// What a file says of code points: for each line its range, and its other fields.
+    fn listed(&self, file: &str) -> Vec<(u32, u32, Vec<String>)> {
+        let mut out = Vec::new();
+        for line in self.read(file).lines() {
+            let content = line.split('#').next().unwrap();
+            let mut fields = content.split(';').map(|f| f.trim().to_string());
+            let codes = fields.next().unwrap();
+            if codes != "" {
+                let mut ends = codes.split("..").map(scalar);
+                let first = ends.next().unwrap();
+                out.push((first, ends.next().unwrap_or(first), fields.collect()));
+            }
+        }
+        out
+    }
+}
+
+fn scalar(text: &str) -> u32 {
+    u32::from_str_radix(text.trim(), 16).expect("a code point")
+}
+
+fn codes(text: &str) -> String {
+    text.chars().map(|c| format!("{:04X}", c as u32)).collect::<Vec<_>>().join(" ")
+}
+
+/// The name in Unicode's files of each number in tables.rt.
+fn cluster_name(number: u8) -> &'static str {
+    use tables::cluster::*;
+    [(OTHER, "Other"), (CR, "CR"), (LF, "LF"), (CONTROL, "Control"), (EXTEND, "Extend"), (ZWJ, "ZWJ"), (FLAG, "Regional_Indicator"),
+        (PREPEND, "Prepend"), (SPACING_MARK, "SpacingMark"), (L, "L"), (V, "V"), (T, "T"), (LV, "LV"), (LVT, "LVT")]
+        .iter().find(|n| n.0 == number).expect("a class of clusters").1
+}
+
+fn conjunct_name(number: u8) -> &'static str {
+    use tables::conjunct::*;
+    [(NONE, "None"), (CONSONANT, "Consonant"), (LINKER, "Linker"), (EXTEND, "Extend")].iter().find(|n| n.0 == number).expect("a class of conjuncts").1
+}
+
+fn word_name(number: u8) -> &'static str {
+    use tables::word::*;
+    [(OTHER, "Other"), (CR, "CR"), (LF, "LF"), (NEWLINE, "Newline"), (EXTEND, "Extend"), (ZWJ, "ZWJ"), (FORMAT, "Format"),
+        (FLAG, "Regional_Indicator"), (KATAKANA, "Katakana"), (HEBREW_LETTER, "Hebrew_Letter"), (LETTER, "ALetter"), (SINGLE_QUOTE, "Single_Quote"),
+        (DOUBLE_QUOTE, "Double_Quote"), (MID_NUM_LET, "MidNumLet"), (MID_LETTER, "MidLetter"), (MID_NUM, "MidNum"), (NUMERIC, "Numeric"),
+        (EXTEND_NUM_LET, "ExtendNumLet"), (SPACE, "WSegSpace")]
+        .iter().find(|n| n.0 == number).expect("a class of words").1
+}
+
+fn line_name(number: u8) -> &'static str {
+    use tables::line::*;
+    [(BK, "BK"), (CR, "CR"), (LF, "LF"), (NL, "NL"), (SP, "SP"), (ZW, "ZW"), (ZWJ, "ZWJ"), (CM, "CM"), (WJ, "WJ"), (GL, "GL"), (OP, "OP"), (CL, "CL"),
+        (CP, "CP"), (QU, "QU"), (EX, "EX"), (SY, "SY"), (IS, "IS"), (NU, "NU"), (PR, "PR"), (PO, "PO"), (AL, "AL"), (HL, "HL"), (ID, "ID"), (IN, "IN"),
+        (HY, "HY"), (HH, "HH"), (BA, "BA"), (BB, "BB"), (B2, "B2"), (NS, "NS"), (CB, "CB"), (EB, "EB"), (EM, "EM"), (RI, "RI"), (JL, "JL"), (JV, "JV"),
+        (JT, "JT"), (H2, "H2"), (H3, "H3"), (CJ, "CJ"), (AK, "AK"), (AP, "AP"), (AS, "AS"), (VF, "VF"), (VI, "VI")]
+        .iter().find(|n| n.0 == number).expect("a class of lines").1
+}
+
+/// Every property of every character.
+fn properties(state: &mut State) {
+    let mut lists: Vec<Vec<&str>> = Vec::new();
+    let files: [(&str, Option<&str>, &str); 6] = [("GraphemeBreakProperty.txt", None, "Other"), ("DerivedCoreProperties.txt", Some("InCB"), "None"),
+        ("emoji-data.txt", Some("Extended_Pictographic"), ""), ("WordBreakProperty.txt", None, "Other"), ("LineBreak.txt", None, "XX"),
+        ("EastAsianWidth.txt", None, "N")];
+    let read: Vec<Vec<(u32, u32, Vec<String>)>> = files.iter().map(|f| state.listed(f.0)).collect();
+    for (rows, (_, key, default)) in read.iter().zip(files) {
+        let mut values = vec![default; 0x110000];
+        for (first, last, fields) in rows {
+            if key.is_none() || key == Some(fields[0].as_str()) {
+                for code in *first..=*last {
+                    values[code as usize] = fields.last().unwrap();
+                }
+            }
+        }
+        lists.push(values);
+    }
+    let mut categories = vec!["Cn"; 0x110000];
+    let content = state.read("UnicodeData.txt");
+    let mut previous = 0;
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split(';').collect();
+        let code = scalar(fields[0]);
+        // A `Last` line speaks for all since the `First` line before it.
+        let first = if fields[1].ends_with(", Last>") { previous } else { code };
+        for each in first..=code {
+            categories[each as usize] = fields[2];
+        }
+        previous = code;
+    }
+    for c in '\0'..=char::MAX {
+        let (record, code) = (Record::of(c), c as usize);
+        let name = || format!("U+{code:04X}");
+        let category = categories[code];
+        let is_mark = category == "Mn" || category == "Mc";
+        state.check("Grapheme_Cluster_Break", cluster_name(record.cluster()) == lists[0][code], name);
+        state.check("Indic_Conjunct_Break", conjunct_name(record.conjunct()) == lists[1][code], name);
+        state.check("Extended_Pictographic", record.is_picture() == (lists[2][code] != ""), name);
+        state.check("Word_Break", word_name(record.word()) == lists[3][code], name);
+        let class = match lists[4][code] {
+            "AI" | "SG" | "XX" => "AL",
+            "SA" => if is_mark { "CM" } else { "AL" },
+            other => other,
+        };
+        state.check("Line_Break", line_name(record.line()) == class, name);
+        let flags = [(tables::EAST_ASIAN, ["F", "W", "H"].contains(&lists[5][code])), (tables::OPENING, category == "Pi"),
+            (tables::CLOSING, category == "Pf"), (tables::UNASSIGNED_PICTURE, category == "Cn" && lists[2][code] != ""),
+            (tables::SOUTHEAST_ASIAN, lists[4][code] == "SA" && !is_mark), (tables::DOTTED_CIRCLE, code == 0x25cc), (tables::NO_BREAK_SPACE, code == 0xa0)];
+        state.check("other properties", flags.iter().all(|&(flag, is)| (record.flags() & flag != 0) == is), name);
+    }
+}
+
+/// The cases of a test file: a text, and the bytes before which it breaks, its end among them and its start only if the file has it.
+fn cases(state: &State, file: &str, count: usize) -> Vec<(String, Vec<usize>)> {
+    let mut out = Vec::new();
+    for line in state.read(file).lines() {
+        let line = line.split('#').next().unwrap();
+        let (mut text, mut places) = (String::new(), Vec::new());
+        for token in line.split_whitespace() {
+            match token {
+                "÷" => places.push(text.len()),
+                "×" => {}
+                code => text.push(char::from_u32(scalar(code)).expect("a character")),
+            }
+        }
+        if text != "" {
+            out.push((text, places));
+        }
+    }
+    assert!(out.len() == count, "{file} has {} cases", out.len());
+    out
+}
+
+fn starts<'a>(parts: impl Iterator<Item = (usize, &'a str)>) -> Vec<usize> {
+    parts.map(|(at, _)| at).collect()
+}
+
+fn backwards(text: &str) -> Vec<usize> {
+    let mut out = starts(clusters(text).rev());
+    out.reverse();
+    out
+}
+
+fn pushed(text: &str) -> Vec<usize> {
+    let mut breaker = ClusterBreaker::new();
+    text.char_indices().filter(|&(_, c)| breaker.push(c)).map(|(at, _)| at).collect()
+}
+
+/// Whether the parts are the whole text, in order, each at its place.
+fn is_whole<'a>(text: &str, parts: impl Iterator<Item = (usize, &'a str)>) -> bool {
+    let mut end = 0;
+    for (at, part) in parts {
+        if at != end || part == "" || text.get(at..at + part.len()) != Some(part) {
+            return false;
+        }
+        end += part.len();
+    }
+    end == text.len()
+}
+
+fn test_files(state: &mut State) {
+    for (text, mut places) in cases(state, "GraphemeBreakTest.txt", 853) {
+        places.pop();
+        state.check("clusters", starts(clusters(&text)) == places && is_whole(&text, clusters(&text)), || codes(&text));
+        state.check("clusters, backwards", backwards(&text) == places, || codes(&text));
+        state.check("clusters, by character", pushed(&text) == places, || codes(&text));
+    }
+    for (text, mut places) in cases(state, "WordBreakTest.txt", 1944) {
+        places.pop();
+        state.check("words", starts(words(&text)) == places && is_whole(&text, words(&text)), || codes(&text));
+    }
+    for (text, places) in cases(state, "LineBreakTest.txt", 19346) {
+        let found = line_breaks(&text);
+        state.check("lines", found.iter().map(|b| b.0).collect::<Vec<_>>() == places, || codes(&text));
+        // LB3, LB4 and LB5: required at the end, and after a hard line break. A break between CR and LF there is none.
+        let is_right = found.iter().all(|&(at, kind)| {
+            let is_hard = at == text.len() || text[..at].ends_with(['\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{2028}', '\u{2029}']);
+            (kind == Break::Required) == is_hard
+        });
+        state.check("required line breaks", is_right, || codes(&text));
+    }
+}
+
+/// Numbers that look random, the same in each run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % limit as u64) as usize
+    }
+}
+
+/// What holds of every text, on random ones of characters that differ in some property.
+fn random_texts(state: &mut State) {
+    let mut kinds: BTreeMap<(u8, u8, bool, u8, u8, u8), char> = BTreeMap::new();
+    for c in '\0'..=char::MAX {
+        let r = Record::of(c);
+        kinds.entry((r.cluster(), r.conjunct(), r.is_picture(), r.word(), r.line(), r.flags())).or_insert(c);
+    }
+    let all: Vec<char> = kinds.values().copied().collect();
+    // Of these the rules look back or ahead over many.
+    let often = ['\u{1f1e6}', '\u{301}', '\u{200d}', '\u{1f468}', '\u{915}', '\u{94d}', '\u{5d0}', '\'', '"', 'a', '1', ',', ' ', '«', '»', '\u{e01}', '\u{e33}', '\u{fffc}', '漢', '(', 'ゃ'];
+    let mut random = Random(88172645463325252);
+    let letters = [Letters::Normal, Letters::BreakAll, Letters::KeepTogether];
+    for _ in 0..200_000 {
+        let length = 1 + random.below(9);
+        let characters: Vec<char> = (0..length)
+            .map(|_| if random.below(2) == 0 { all[random.below(all.len())] } else { often[random.below(often.len())] }).collect();
+        let text: String = characters.iter().collect();
+        let places = starts(clusters(&text));
+        state.check("backwards, clusters are the same", backwards(&text) == places, || codes(&text));
+        state.check("by character, clusters are the same", pushed(&text) == places, || codes(&text));
+        // From both ends in turn.
+        let (mut both, mut front, mut back) = (clusters(&text), Vec::new(), Vec::new());
+        loop {
+            let Some((at, _)) = (if random.below(2) == 0 { both.next() } else { both.next_back().map(|p| { back.push(p.0); (usize::MAX, p.1) }) }) else { break };
+            if at != usize::MAX {
+                front.push(at);
+            }
+        }
+        back.reverse();
+        front.extend(back);
+        state.check("from both ends, clusters are the same", front == places, || codes(&text));
+        // From an edge on, and up to an edge.
+        let edge = places[random.below(places.len())];
+        let is_same = starts(clusters(&text[edge..])).iter().map(|at| at + edge).eq(places.iter().copied().filter(|&at| at >= edge))
+            && backwards(&text[..edge]).iter().eq(places.iter().filter(|&&at| at < edge));
+        state.check("from an edge, clusters are the same", is_same, || format!("{} at {edge}", codes(&text)));
+        let of_words = starts(words(&text));
+        let edge = of_words[random.below(of_words.len())];
+        let is_same = starts(words(&text[edge..])).iter().map(|at| at + edge).eq(of_words.iter().copied().filter(|&at| at >= edge));
+        state.check("from an edge, words are the same", is_same, || format!("{} at {edge}", codes(&text)));
+
+        let rules = LineRules::new().letters(letters[random.below(3)]).small_kana(random.below(2) == 0)
+            .southeast_asian(random.below(2) == 0).objects(random.below(2) == 0);
+        let found = rules.breaks(&text);
+        if rules != LineRules::new() {
+            state.check("no line ends inside a cluster", found.iter().all(|&(at, _)| at == text.len() || places.contains(&at)), || format!("{rules:?} {}", codes(&text)));
+        }
+        let each: Vec<(char, LineRules)> = characters.iter().map(|&c| (c, rules)).collect();
+        let mut by_character: Vec<(usize, Break)> = text.char_indices().zip(breaks_before(&each)).filter_map(|((at, _), b)| b.map(|b| (at, b))).collect();
+        by_character.push((text.len(), Break::Required));
+        state.check("by character, lines are the same", found == by_character, || format!("{rules:?} {}", codes(&text)));
+    }
+}
+
+/// Texts whose rules look far, as what comes first and what is then repeated.
+const HARD: [(&str, &str, &str); 20] = [("letters", "", "a"), ("words", "", "ab "), ("flags", "", "\u{1f1e6}"), ("flags with marks", "", "\u{1f1e6}\u{301}"),
+    ("flags, joiners", "", "\u{1f1e6}\u{200d}"), ("marks", "a", "\u{301}"), ("marks of conjuncts", "\u{915}", "\u{94d}\u{93c}"), ("conjuncts", "", "\u{915}\u{94d}"),
+    ("family", "", "\u{1f468}\u{200d}"), ("joiners and marks", "\u{1f468}", "\u{301}\u{200d}"), ("spaces", "a", " "), ("spaces and marks", "a", " \u{301}"),
+    ("quotation marks", "", "«  "), ("slashes", "1", "/"), ("slashes, percent", "1", "/%"), ("syllables", "\u{1b05}", "\u{1b44}\u{1b05}"), ("jamo", "", "\u{1100}"),
+    ("apostrophes", "", "a'"), ("apostrophes and marks", "a", "'\u{301}"), ("line feeds", "", "\n")];
+
+/// The least of three times, in nanoseconds.
+fn time(what: impl Fn() -> usize) -> u128 {
+    (0..3).map(|_| {
+        let start = Instant::now();
+        assert!(what() > 0);
+        start.elapsed().as_nanos().max(1)
+    }).min().unwrap()
+}
+
+fn times(state: &mut State) {
+    println!("{:24}{:>12}{:>12}{:>12}{:>12}   milliseconds for 200,000 characters", "", "clusters", "backwards", "words", "lines");
+    for (name, before, unit) in HARD {
+        let text = |count: usize| -> String { before.to_string() + &unit.repeat(count / unit.chars().count()) };
+        let (short, long) = (text(20_000), text(200_000));
+        let ways: [fn(&str) -> usize; 4] = [|t| clusters(t).count(), |t| clusters(t).rev().count(), |t| words(t).count(), |t| line_breaks(t).len()];
+        print!("{name:24}");
+        for way in ways {
+            let (of_short, of_long) = (time(|| way(&short)), time(|| way(&long)));
+            print!("{:>12.1}", of_long as f64 / 1e6);
+            // Ten times the text may take a few times ten times as long, for the caches; with the square it is a hundred.
+            state.check("time grows with the text", of_long < 40 * of_short, || format!("{name}: {of_short} ns, then {of_long} ns"));
+        }
+        println!();
+    }
+}
+
+fn main() -> ExitCode {
+    let folder = std::env::args().nth(1).expect("usage: conformance DATA");
+    let mut state = State { folder, checked: BTreeMap::new() };
+    properties(&mut state);
+    test_files(&mut state);
+    random_texts(&mut state);
+    times(&mut state);
+    let mut is_right = true;
+    for (what, (count, wrong)) in &state.checked {
+        println!("{} {wrong:>7} of {count:>8} {what}", if *wrong == 0 { "right" } else { "wrong" });
+        is_right = is_right && *wrong == 0;
+    }
+    println!("{}", if is_right { "all are right" } else { "not all are right" });
+    if is_right { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

@@ -1,0 +1,8 @@
+-- Copyright 2026 The kink contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the functions may do beside giving their results, and that the iterators end.
+
+pub mod Allows
+pub mod Iterators
+pub from Iterators use *

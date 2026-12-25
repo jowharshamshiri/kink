@@ -1,0 +1,49 @@
+// Copyright 2026 The kink contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The properties of one character.
+
+use crate::tables;
+
+/// The number of a character's record: 512 characters to a page, 16 to a cell.
+#[derive(Clone, Copy)]
+pub struct Record(usize);
+
+impl Record {
+    pub fn of(c: char) -> Record {
+        let code = c as u32 as usize;
+        let page = tables::RECORD_TOP.get(code / 512).copied().unwrap_or(0) as usize;
+        let cell = tables::RECORD_MIDDLE.get(page * 32 + code / 16 % 32).copied().unwrap_or(0) as usize;
+        Record(tables::RECORD_LEAF.get(cell * 16 + code % 16).copied().unwrap_or(0) as usize)
+    }
+
+    /// Its Grapheme_Cluster_Break.
+    pub fn cluster(self) -> u8 {
+        tables::RECORD_CLUSTER.get(self.0).copied().unwrap_or(0)
+    }
+
+    /// Its Indic_Conjunct_Break.
+    pub fn conjunct(self) -> u8 {
+        tables::RECORD_CONJUNCT.get(self.0).copied().unwrap_or(0)
+    }
+
+    /// Whether it is Extended_Pictographic.
+    pub fn is_picture(self) -> bool {
+        tables::RECORD_PICTURE.get(self.0).copied().unwrap_or(0) == 1
+    }
+
+    /// Its Word_Break.
+    pub fn word(self) -> u8 {
+        tables::RECORD_WORD.get(self.0).copied().unwrap_or(0)
+    }
+
+    /// Its Line_Break, after LB1 but for CJ.
+    pub fn line(self) -> u8 {
+        tables::RECORD_LINE.get(self.0).copied().unwrap_or(tables::line::AL)
+    }
+
+    /// The bits `tables::EAST_ASIAN` and the like.
+    pub fn flags(self) -> u8 {
+        tables::RECORD_FLAGS.get(self.0).copied().unwrap_or(0)
+    }
+}

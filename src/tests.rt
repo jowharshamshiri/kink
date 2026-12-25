@@ -1,0 +1,336 @@
+// Copyright 2026 The kink contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! An example or more for each rule, for each choice that a caller has, and for the README. conformance/ runs Unicode's own cases.
+
+use crate::*;
+
+/// A text without its marks, and the bytes where `÷` and `¦` stand in it, `¦` for a required break.
+#[partial]
+fn unmarked(marked: &str) -> (String, Vec<(usize, Break)>) {
+    let mut text = String::new();
+    let mut places = Vec::new();
+    for c in marked.chars() {
+        match c {
+            '÷' => places.push((text.len(), Break::Allowed)),
+            '¦' => places.push((text.len(), Break::Required)),
+            _ => text.push(c),
+        }
+    }
+    (text, places)
+}
+
+/// Whether the clusters are those between the marks, by each of the three ways to find them.
+#[partial]
+fn has_clusters(marked: &str) -> bool {
+    let (text, places) = unmarked(marked);
+    let mut expected = vec![0];
+    expected.extend(places.iter().map(|p| p.0));
+    let forwards: Vec<usize> = clusters(&text).map(|p| p.0).collect();
+    let mut backwards: Vec<usize> = Vec::new();
+    let mut left = clusters(&text);
+    while let Some((at, _)) = left.next_back() {
+        backwards.push(at);
+    }
+    backwards.reverse();
+    let mut breaker = ClusterBreaker::new();
+    let mut pushed: Vec<usize> = Vec::new();
+    for (at, c) in text.char_indices() {
+        if breaker.push(c) {
+            pushed.push(at);
+        }
+    }
+    forwards == expected && backwards == expected && pushed == expected
+}
+
+#[partial]
+fn has_words(marked: &str) -> bool {
+    let (text, places) = unmarked(marked);
+    let mut expected = vec![0];
+    expected.extend(places.iter().map(|p| p.0));
+    words(&text).map(|p| p.0).collect::<Vec<usize>>() == expected
+}
+
+/// Whether the lines may end where the marks are, and have to at the end.
+#[partial]
+fn ends(rules: LineRules, marked: &str) -> bool {
+    let (text, mut places) = unmarked(marked);
+    places.push((text.len(), Break::Required));
+    rules.breaks(&text) == places
+}
+
+#[partial]
+fn has_lines(marked: &str) -> bool {
+    ends(LineRules::new(), marked) && line_breaks(&unmarked(marked).0) == LineRules::new().breaks(&unmarked(marked).0)
+}
+
+#[test]
+#[partial]
+fn clusters_follow_the_rules() {
+    assert!(UNICODE_VERSION == (18, 0, 0));
+    assert!(has_clusters("a÷b÷c") && clusters("").next() == None && clusters("").next_back() == None);
+    // GB3 to GB5.
+    assert!(has_clusters("a÷\r\n÷b") && has_clusters("\n÷\r÷\r") && has_clusters("\n÷\u{301}") && has_clusters("\u{200b}÷\u{301}"));
+    // GB6 to GB8.
+    assert!(has_clusters("\u{1100}\u{1100}\u{1161}\u{1161}\u{11a8}\u{11a8}÷\u{1100}") && has_clusters("\u{1100}가\u{1161}\u{11a8}"));
+    assert!(has_clusters("\u{1100}각\u{11a8}÷\u{1161}") && has_clusters("\u{1161}÷\u{1100}") && has_clusters("\u{11a8}÷\u{1161}"));
+    // GB9 to GB9b.
+    assert!(has_clusters("e\u{301}\u{323}÷e") && has_clusters("a\u{200d}÷b") && has_clusters("\u{915}\u{93e}÷a") && has_clusters("a÷\u{600}1") && has_clusters("\u{600}÷\u{200b}"));
+}
+
+#[test]
+#[partial]
+fn a_conjunct_is_one_cluster() {
+    assert!(has_clusters("\u{915}\u{94d}\u{937}÷\u{915}") && has_clusters("\u{915}\u{93c}\u{94d}\u{200d}\u{937}"));
+    // Without a linker, and with something else between.
+    assert!(has_clusters("\u{915}\u{93c}÷\u{937}") && has_clusters("\u{915}\u{94d}÷a÷\u{937}") && has_clusters("\u{915}\u{94d}\u{903}÷\u{937}"));
+}
+
+#[test]
+#[partial]
+fn pictures_join() {
+    assert!(has_clusters("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}÷\u{1f467}") && has_clusters("\u{1f468}\u{301}\u{301}\u{200d}\u{1f469}"));
+    assert!(has_clusters("a\u{200d}÷\u{1f469}") && has_clusters("\u{1f468}\u{200d}\u{200d}÷\u{1f469}") && has_clusters("\u{1f468}\u{200d}÷a"));
+}
+
+#[test]
+#[partial]
+fn flags_are_pairs() {
+    assert!(has_clusters("🇦🇧÷🇨🇩÷🇪") && has_clusters("a÷🇦🇧÷🇨") && has_clusters("a÷🇦🇧") && has_clusters("🇦\u{301}÷🇧🇨÷🇩÷a"));
+    // From both ends in turn.
+    let mut left = clusters("🇦🇧🇨🇩🇪🇫🇬");
+    assert!(left.next_back() == Some((24, "🇬")) && left.next() == Some((0, "🇦🇧")) && left.next_back() == Some((16, "🇪🇫")));
+    assert!(left.next() == Some((8, "🇨🇩")) && left.next() == None && left.next_back() == None);
+}
+
+#[test]
+#[partial]
+fn words_follow_the_rules() {
+    // WB3 to WB4.
+    assert!(has_words("a÷\r\n÷b") && has_words("\n÷\r÷a") && has_words("\n÷\u{301}÷a") && has_words("\u{1f468}\u{200d}\u{1f469}÷\u{1f469}"));
+    assert!(has_words("a÷   ÷b") && has_words(" \u{301}÷ ") && has_words("a\u{301}b\u{ad}c\u{200d}d"));
+    // WB5 to WB13b.
+    assert!(has_words("can't÷ ÷stop") && has_words("a÷.") && has_words("a÷.÷.÷b") && has_words("a.\u{301}b") && has_words("a÷'\u{301}÷1") && has_words("a:b÷,÷c"));
+    assert!(has_words("א'") && has_words("א'÷1") && has_words("א\"א") && has_words("א÷\"") && has_words("a÷\"÷a") && has_words("א'א"));
+    assert!(has_words("a1a÷ ÷3.5÷,") && has_words("1,000÷:÷1") && has_words("1÷.÷a") && has_words("1'\u{301}000"));
+    assert!(has_words("カタ÷a") && has_words("a_b_1_カ_") && has_words("_÷ ") && has_words("漢÷漢"));
+    // WB15, WB16.
+    assert!(has_words("🇦🇧÷🇨🇩÷🇪") && has_words("a÷🇦\u{301}🇧÷🇨") && words("").next() == None);
+}
+
+#[test]
+#[partial]
+fn lines_end_at_spaces_and_line_feeds() {
+    // LB3 to LB6.
+    assert!(line_breaks("") == vec![] && line_breaks("a") == vec![(1, Break::Required)] && line_breaks("a\n") == vec![(2, Break::Required)]);
+    assert!(has_lines("a\n¦b") && has_lines("a\r\n¦b") && has_lines("a\r¦b") && has_lines("a\u{b}¦b\u{c}¦c\u{85}¦\u{2028}¦\u{2029}¦a") && has_lines("a \n¦ \n"));
+    // LB7, LB8, LB18.
+    assert!(has_lines("a  ÷b") && has_lines("a\u{200b}÷b") && has_lines("a\u{200b} ÷)"));
+    // LB8a, LB9, LB10.
+    assert!(has_lines("漢\u{200d}漢") && has_lines("漢\u{301}÷漢") && has_lines("(\u{301}漢") && has_lines(" ÷\u{301}1") && has_lines("\u{301}÷漢"));
+    // LB11, LB12, LB12a.
+    assert!(has_lines("漢\u{2060}漢") && has_lines("漢\u{a0}漢") && has_lines("漢 ÷\u{a0}漢") && has_lines("漢-÷\u{a0}漢") && has_lines(" \u{2060}漢"));
+}
+
+#[test]
+#[partial]
+fn lines_keep_punctuation() {
+    // LB13, LB14.
+    assert!(has_lines("漢)") && has_lines("漢 !") && has_lines("漢}") && has_lines("漢/") && has_lines("(  漢"));
+    // LB15a to LB15d.
+    assert!(has_lines("«  漢") && has_lines("a ÷(« 漢") && has_lines("漢 »") && has_lines("漢 » ÷漢") && has_lines("漢 ÷.5") && has_lines("漢 .a"));
+    assert!(has_lines("a« ÷漢") && has_lines("a ÷»a"));
+    // LB16, LB17.
+    assert!(has_lines("} 々") && has_lines(") 々") && has_lines("漢 ÷々") && has_lines("\u{2014} \u{2014}") && has_lines("漢 ÷\u{2014}"));
+    // LB19, LB19a.
+    assert!(has_lines("漢\"漢") && has_lines("漢÷“漢”÷漢") && has_lines("a“漢") && has_lines("漢“a") && has_lines("漢”a") && has_lines("a”漢"));
+}
+
+#[test]
+#[partial]
+fn lines_end_at_hyphens_and_objects() {
+    // LB20, LB20a.
+    assert!(has_lines("a÷\u{fffc}÷a") && has_lines("´÷\u{fffc}") && has_lines("漢 ÷-a") && has_lines("-a") && has_lines("漢-÷a"));
+    // LB21 to LB22.
+    assert!(has_lines("漢\u{2010}") && has_lines("漢-") && has_lines("漢\t÷漢") && has_lines("漢々") && has_lines("´漢") && has_lines("א-a") && has_lines("א-÷א"));
+    assert!(has_lines("a/א") && has_lines("a/÷a") && has_lines("漢…"));
+}
+
+#[test]
+#[partial]
+fn lines_keep_numbers() {
+    // LB23 to LB24.
+    assert!(has_lines("a1a") && has_lines("א1א") && has_lines("$漢") && has_lines("漢%") && has_lines("$a$") && has_lines("a%a"));
+    // LB25.
+    assert!(has_lines("1,234.5%") && has_lines("1/2") && has_lines("a/÷2") && has_lines("(1)%") && has_lines("(a)÷%") && has_lines("1}%") && has_lines("%1"));
+    assert!(has_lines("$(1") && has_lines("$(.1") && has_lines("$÷(a") && has_lines("$÷(.a") && has_lines("漢-1") && has_lines("漢.1") && has_lines("1,,$"));
+}
+
+#[test]
+#[partial]
+fn lines_keep_syllables() {
+    // LB26, LB27.
+    assert!(has_lines("\u{1100}\u{1100}\u{1161}\u{1161}\u{11a8}\u{11a8}÷\u{1100}") && has_lines("\u{1100}가\u{11a8}") && has_lines("\u{1100}각\u{11a8}÷가÷각"));
+    assert!(has_lines("각%") && has_lines("$각"));
+    // LB28, LB28a.
+    assert!(has_lines("abא") && has_lines("\u{11003}\u{11005}") && has_lines("\u{1b05}÷\u{1b05}\u{1b44}\u{1b05}") && has_lines("◌\u{1b44}◌"));
+    assert!(has_lines("\u{1bc0}\u{1bc0}\u{1bf2}") && has_lines("\u{1bc0}÷\u{1bc0}") && has_lines("漢÷\u{1b44}÷\u{1b05}"));
+}
+
+#[test]
+#[partial]
+fn lines_keep_brackets_flags_and_pictures() {
+    // LB29, LB30.
+    assert!(has_lines("a.a") && has_lines("a(a)a") && has_lines("1(1)1") && has_lines("a÷（a") && has_lines("漢÷(漢)÷漢"));
+    // LB30a, LB30b.
+    assert!(has_lines("🇦🇧÷🇨🇩÷🇪") && has_lines("🇦\u{301}🇧\u{301}÷🇨\u{301}🇩") && has_lines("a÷🇦🇧÷🇨") && has_lines("🇦🇧 ÷🇨🇩"));
+    assert!(has_lines("\u{1f44d}\u{1f3fd}") && has_lines("漢÷\u{1f3fd}") && has_lines("\u{1f02c}\u{1f3fd}"));
+}
+
+#[test]
+#[partial]
+fn a_caller_chooses_where_letters_part() {
+    let all = LineRules::new().letters(Letters::BreakAll);
+    let none = LineRules::new().letters(Letters::KeepTogether);
+    assert!(has_lines("漢÷字 ÷ab ÷가÷나") && ends(all, "漢÷字 ÷a÷b ÷가÷나") && ends(none, "漢字 ÷ab ÷가나"));
+    assert!(ends(all, "a÷1÷2÷א.") && ends(none, "漢a漢1漢-÷漢") && ends(all, "e\u{301}÷e"));
+    // No cluster is cut: a conjunct, a letter with its sign, a picture made of two.
+    assert!(ends(all, "\u{915}\u{94d}\u{937}÷\u{915}\u{93e}") && ends(all, "\u{1f468}\u{200d}\u{1f469}"));
+    // Each character has its own.
+    let normal = LineRules::new();
+    let found = breaks_before(&[('漢', none), ('字', normal), ('漢', all), ('a', all), ('b', normal), ('\n', normal), ('a', normal)]);
+    let (no, yes, must) = (None, Some(Break::Allowed), Some(Break::Required));
+    assert!(found == vec![no, no, yes, yes, yes, no, must] && breaks_before(&[]) == vec![]);
+}
+
+#[test]
+#[partial]
+fn a_caller_chooses_for_kana_and_southeast_asia() {
+    assert!(has_lines("ちゃ÷ち") && ends(LineRules::new().small_kana(true), "ち÷ゃ÷ち") && ends(LineRules::new().small_kana(true), "漢々"));
+    let between = LineRules::new().southeast_asian(true);
+    assert!(has_lines("ภาษาไทย ÷ไทย") && ends(between, "ภ÷า÷ษ÷า÷ไ÷ท÷ย"));
+    // น้ำ is NO NU, a mark and SARA AM, which are one cluster.
+    assert!(ends(between, "น้ำ÷ท÷ี่") == false && ends(between, "น้ำ÷ท") && ends(between, "ทำ"));
+    assert!(ends(between.letters(Letters::KeepTogether), "漢字ab ÷ไ÷ท") && ends(LineRules::new().letters(Letters::KeepTogether), "漢ไท"));
+}
+
+#[test]
+#[partial]
+fn a_line_wraps_at_an_object() {
+    let rules = LineRules::new().objects(true);
+    assert!(has_lines("a÷\u{fffc})") && ends(rules, "a÷\u{fffc}÷)") && ends(rules, "(÷\u{fffc}÷\u{a0}÷\u{fffc}") && ends(rules, "\"÷\u{fffc}"));
+    assert!(ends(rules, "\u{fffc}\u{2060}\u{fffc}") && ends(rules, "\u{fffc}\u{202f}\u{fffc}") && ends(rules, "\u{fffc}\u{200d}a") && ends(rules, "\u{fffc}\u{301}÷)"));
+    assert!(ends(rules, "\u{fffc}\u{202a}÷)") && ends(rules, "漢)") && ends(rules, "\u{a0}\u{301}÷\u{fffc}") && ends(rules, "\u{fffc}\n¦a") && ends(rules, "\u{fffc}\r\n¦\u{fffc}÷ ÷\u{fffc}"));
+}
+
+/// The README's first example.
+#[partial]
+fn shortened(text: &str, count: usize) -> &str {
+    let end = clusters(text).nth(count).map_or(text.len(), |(at, _)| at);
+    text.split_at(end).0
+}
+
+/// The README's second example.
+#[partial]
+fn moved(text: &str, at: usize) -> (usize, usize) {
+    let (before, after) = text.split_at(at);
+    let left = clusters(before).next_back().map_or(0, |(start, _)| start);
+    let right = clusters(after).next().map_or(at, |(_, cluster)| at.saturating_add(cluster.len()));
+    (left, right)
+}
+
+#[partial]
+fn width(line: &str) -> usize {
+    line.chars().count()
+}
+
+/// The README's third example, where every character has one column.
+#[partial]
+fn wrapped(text: &str, columns: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let (mut line, mut last) = (0, 0);
+    for (at, kind) in line_breaks(text) {
+        if last > line && width(line_of(text, line, at)) > columns {
+            lines.push(line_of(text, line, last).to_string());
+            line = last;
+        }
+        if kind == Break::Required {
+            lines.push(line_of(text, line, at).to_string());
+            line = at;
+        }
+        last = at;
+    }
+    lines
+}
+
+/// `text` from one byte to another, without the spaces and the line feed at its end.
+#[partial]
+fn line_of(text: &str, from: usize, to: usize) -> &str {
+    text.split_at(to).0.split_at(from).1.trim_end()
+}
+
+/// The README's fourth example.
+#[partial]
+fn count_words(text: &str) -> usize {
+    words(text).filter(|(_, part)| part.chars().any(char::is_alphanumeric)).count()
+}
+
+#[partial]
+fn wraps(text: &str, expected: &[&str]) -> bool {
+    let lines = wrapped(text, 5);
+    lines.len() == expected.len() && lines.iter().zip(expected).all(|(a, b)| a.as_str() == *b)
+}
+
+#[test]
+#[partial]
+fn the_example_of_a_shortened_text_is_right() {
+    assert!(shortened("e\u{301}a🇦🇧b", 2) == "e\u{301}a" && shortened("e\u{301}a🇦🇧b", 3) == "e\u{301}a🇦🇧");
+    assert!(shortened("ab", 0) == "" && shortened("ab", 2) == "ab" && shortened("ab", 9) == "ab" && shortened("", 3) == "" && shortened("\r\n", 1) == "\r\n");
+}
+
+#[test]
+#[partial]
+fn the_example_of_a_cursor_is_right() {
+    assert!(moved("ae\u{301}b", 1) == (0, 4) && moved("ae\u{301}b", 4) == (1, 5) && moved("ab", 0) == (0, 1) && moved("ab", 2) == (1, 2));
+    assert!(moved("", 0) == (0, 0) && moved("🇦🇧🇨🇩", 8) == (0, 16) && moved("a\r\nb", 3) == (1, 4));
+}
+
+#[test]
+#[partial]
+fn the_example_of_wrapping_is_right() {
+    assert!(wraps("ab cd ef", &["ab cd", "ef"]) && wraps("ab cde fg", &["ab", "cde", "fg"]));
+    // The last line would be too wide; a word is wider than the line; both.
+    assert!(wraps("abc def", &["abc", "def"]) && wraps("abcdefgh", &["abcdefgh"]) && wraps("a abcdefgh b", &["a", "abcdefgh", "b"]));
+    assert!(wraps("a abcdefgh", &["a", "abcdefgh"]));
+    assert!(wraps("       ", &[""]) && wraps("abcde     f", &["abcde", "f"]) && wraps("a\r\nb", &["a", "b"]) && wraps("a\r\n", &["a"]));
+    assert!(wraps("a\n", &["a"]) && wraps("a\n\nb", &["a", "", "b"]) && wraps("\n", &[""]) && wraps("", &[]) && wraps("abc def\n", &["abc", "def"]));
+}
+
+#[test]
+#[partial]
+fn the_example_of_counting_words_is_right() {
+    assert!(count_words("I can't pay $3.50, sorry.") == 5 && count_words("") == 0 && count_words(" ... ") == 0 && count_words("e\u{301}te\u{301}\n漢字") == 3);
+}
+
+/// The README's example of line breaks without those inside a cluster.
+#[partial]
+fn breaks_between_clusters(text: &str) -> Vec<(usize, Break)> {
+    let mut starts = clusters(text).map(|(at, _)| at).peekable();
+    let mut breaks = line_breaks(text);
+    breaks.retain(|&(at, _)| {
+        while starts.next_if(|&start| start < at).is_some() {}
+        at == text.len() || starts.peek() == Some(&at)
+    });
+    breaks
+}
+
+#[test]
+#[partial]
+fn the_example_of_breaks_between_clusters_is_right() {
+    let (allowed, required) = (Break::Allowed, Break::Required);
+    let text = "漢\u{1f4a1}\u{e33} a\nb";
+    assert!(line_breaks(text) == vec![(3, allowed), (7, allowed), (11, allowed), (13, required), (14, required)]);
+    assert!(breaks_between_clusters(text) == vec![(3, allowed), (11, allowed), (13, required), (14, required)]);
+    assert!(LineRules::new().small_kana(true).breaks(text) == breaks_between_clusters(text));
+    assert!(breaks_between_clusters("") == vec![] && breaks_between_clusters("a") == vec![(1, required)]);
+}

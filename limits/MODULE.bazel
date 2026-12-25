@@ -1,0 +1,15 @@
+# Copyright 2026 The kink contributors
+# SPDX-License-Identifier: Apache-2.0
+
+module(
+    name = "limits",
+)
+
+# tools/bazel.sh says where the toolchain's Rattle is.
+bazel_dep(name = "rattle", version = "0.3.58")
+
+bazel_dep(name = "can.kink", repo_name = "kink")
+local_path_override(
+    module_name = "can.kink",
+    path = "..",
+)

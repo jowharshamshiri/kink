@@ -1,0 +1,603 @@
+// Copyright 2026 The kink contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Lines: rules LB1 to LB31 of UAX #14.
+
+use crate::cluster::ClusterBreaker;
+use crate::lookup::Record;
+use crate::tables::line::*;
+use crate::tables::{CLOSING, DOTTED_CIRCLE, EAST_ASIAN, NO_BREAK_SPACE, OPENING, SOUTHEAST_ASIAN, UNASSIGNED_PICTURE};
+
+ghost { from native.List use get_elem? };
+
+/// What a place between two characters is to a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Break {
+    /// A line may end here.
+    Allowed,
+    /// A line has to end here: a line feed or its like comes before, or the text ends.
+    Required,
+}
+
+/// Where a line may end among letters, digits and ideographs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Letters {
+    /// As UAX #14 has it: between ideographs, and not between letters.
+    Normal,
+    /// Between any two of them.
+    BreakAll,
+    /// Not between any two of them, ideographs and syllables among them: only at spaces and punctuation.
+    KeepTogether,
+}
+
+/// What a caller may choose about the lines of a text, or of one character in it. `LineRules::new()` is UAX #14 as it stands. With
+/// any other rules no line may end inside a cluster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineRules {
+    letters: Letters,
+    small_kana: bool,
+    southeast_asian: bool,
+    objects: bool,
+}
+
+impl LineRules {
+    pub fn new() -> LineRules {
+        LineRules { letters: Letters::Normal, small_kana: false, southeast_asian: false, objects: false }
+    }
+
+    /// Where a line may end among letters. The rule of the character before a place decides on `KeepTogether`.
+    pub fn letters(self, how: Letters) -> LineRules {
+        LineRules { letters: how, ..self }
+    }
+
+    /// Whether a small kana, or the mark that makes a kana long, may begin a line.
+    pub fn small_kana(self, may_start_a_line: bool) -> LineRules {
+        LineRules { small_kana: may_start_a_line, ..self }
+    }
+
+    /// Whether a line may end between any two letters of Thai, Lao, Khmer, Myanmar and their like, which have no spaces between words.
+    /// It is then often inside a word. Without this a line never ends between them.
+    pub fn southeast_asian(self, between_letters: bool) -> LineRules {
+        LineRules { southeast_asian: between_letters, ..self }
+    }
+
+    /// Whether U+FFFC stands for an object, such as a picture, at both of whose sides a line may end, also beside punctuation and
+    /// a no-break space. Characters that join, such as U+2060, still keep it.
+    pub fn objects(self, wrap: bool) -> LineRules {
+        LineRules { objects: wrap, ..self }
+    }
+
+    /// The places where a line may or must end, ascending, each as the byte before which it is. The end of the text is the last, as
+    /// `Required`; an empty text has none.
+    pub fn breaks(&self, text: &str) -> Vec<(usize, Break)> {
+        let mut units = Units::new();
+        for c in text.chars() {
+            units.push(c, *self);
+        }
+        let mut out: Vec<(usize, Break)> = Vec::new();
+        let mut i = 0;
+        for (at, _) in text.char_indices() {
+            if let Some(found) = units.tailored(i) {
+                out.push((at, found));
+            }
+            i = i.saturating_add(1);
+        }
+        if text.len() > 0 {
+            out.push((text.len(), Break::Required));
+        }
+        out
+    }
+
+    fn is_standard(&self) -> bool {
+        self.letters == Letters::Normal && !self.small_kana && !self.southeast_asian && !self.objects
+    }
+}
+
+/// `LineRules::new().breaks(text)`: where UAX #14 lets a line end.
+pub fn line_breaks(text: &str) -> Vec<(usize, Break)> {
+    LineRules::new().breaks(text)
+}
+
+/// For each character of `text`, whether a line may or must end before it, each with rules of its own: none before the first. The
+/// end of the text is not among them.
+pub fn breaks_before(text: &[(char, LineRules)]) -> Vec<Option<Break>>
+    ensures one_each { length result ≡ length text.now }
+    ensures none_first { (found : _) → get_elem? result 0 ≡ Some found → found ≡ None }
+{
+    let mut units = Units::new();
+    for (c, rules) in text {
+        units.push(*c, *rules);
+    }
+    let mut out: Vec<Option<Break>> = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        out.push(units.tailored(i));
+        i += 1;
+    }
+    out
+}
+
+/// The bits of `Unit::state`. It is a mark or a joiner that LB9 takes as one with what is before it.
+const ATTACHED: u8 = 1;
+/// A regional indicator, or a mark on one, that makes their number in this run odd.
+const ODD_FLAG: u8 = 2;
+/// `Letters::KeepTogether`.
+const KEEP: u8 = 4;
+/// `LineRules::objects`.
+const OBJECT: u8 = 8;
+/// It has a cluster in common with the character before, and one of the two has rules that are not `LineRules::new()`.
+const INSIDE: u8 = 16;
+
+/// A character after LB1, LB9 and LB10.
+#[derive(Clone, Copy)]
+struct Unit {
+    /// Its class after LB1.
+    original: u8,
+    /// Its class after LB9 and LB10: a mark has that of what it stands on.
+    class: u8,
+    /// Those of `Record::flags`, for a mark too of what it stands on.
+    flags: u8,
+    state: u8,
+}
+
+#[derive(Drop)]
+struct Units {
+    units: Vec<Unit>,
+    clusters: ClusterBreaker,
+    /// Whether the character before has rules that are not `LineRules::new()`.
+    was_ruled: bool,
+}
+
+fn is_one_of(class: u8, set: &[u8]) -> bool {
+    for &one in set {
+        if one == class {
+            return true;
+        }
+    }
+    false
+}
+
+/// The classes that `Letters::KeepTogether` keeps together.
+fn is_letter(class: u8) -> bool {
+    is_one_of(class, &[NU, AL, HL, ID, H2, H3, JL, JV, JT])
+}
+
+impl Units {
+    fn new() -> Units
+        ensures { length result.units ≡ 0 }
+    {
+        Units { units: Vec::new(), clusters: ClusterBreaker::new(), was_ruled: false }
+    }
+
+    fn push(&mut self, c: char, rules: LineRules)
+        ensures { length self.new.units ≡ length self.old.units + 1 }
+    {
+        let record = Record::of(c);
+        let original = record.line();
+        let mut class = original;
+        let mut flags = record.flags();
+        if class == CJ {
+            class = if rules.small_kana { ID } else { NS };
+        }
+        if flags & SOUTHEAST_ASIAN != 0 {
+            if rules.southeast_asian {
+                class = ID;
+            } else {
+                flags = flags & !SOUTHEAST_ASIAN;
+            }
+        }
+        if rules.letters == Letters::BreakAll && (class == AL || class == HL || class == NU) {
+            class = ID;
+        }
+        let mut state = 0;
+        let before = self.units.last().copied();
+        if original == CM || original == ZWJ {
+            // LB10, unless LB9 finds what it stands on.
+            class = AL;
+            flags = 0;
+            if let Some(base) = before {
+                if !is_one_of(base.class, &[BK, CR, LF, NL, SP, ZW]) {
+                    class = base.class;
+                    flags = base.flags;
+                    state = ATTACHED | base.state & ODD_FLAG;
+                }
+            }
+        } else if class == RI {
+            let was_odd = match before {
+                Some(base) => base.class == RI && base.state & ODD_FLAG != 0,
+                None => false,
+            };
+            if !was_odd {
+                state = ODD_FLAG;
+            }
+        }
+        if rules.letters == Letters::KeepTogether {
+            state = state | KEEP;
+        }
+        if rules.objects {
+            state = state | OBJECT;
+        }
+        let is_ruled = !rules.is_standard();
+        if !self.clusters.push(c) && (is_ruled || self.was_ruled) {
+            state = state | INSIDE;
+        }
+        self.was_ruled = is_ruled;
+        self.units.push(Unit { original, class, flags, state });
+    }
+
+    /// `before`, with what the caller chose.
+    fn tailored(&self, i: usize) -> Option<Break>
+        ensures none_first { i ≡ 0 → result ≡ None }
+    {
+        if i == 0 || i >= self.units.len() {
+            return None;
+        }
+        let mut found = self.before(i);
+        if found == None && self.wraps_at_object(i) {
+            found = Some(Break::Allowed);
+        }
+        if found != Some(Break::Allowed) {
+            return found;
+        }
+        if self.has(i, INSIDE) {
+            return None;
+        }
+        // Letters of Southeast Asia keep the places that stand for a dictionary's.
+        if self.has(i - 1, KEEP) && is_letter(self.units[i - 1].class) && is_letter(self.units[i].class)
+            && !self.flag(i - 1, SOUTHEAST_ASIAN) && !self.flag(i, SOUTHEAST_ASIAN)
+        {
+            return None;
+        }
+        found
+    }
+
+    fn has(&self, i: usize, state: u8) -> bool {
+        i < self.units.len() && self.units[i].state & state != 0
+    }
+
+    fn flag(&self, i: usize, flag: u8) -> bool {
+        i < self.units.len() && self.units[i].flags & flag != 0
+    }
+
+    /// The first character of the sequence that holds `i`: what the marks at `i` stand on.
+    fn start(&self, i: usize) -> usize
+        ensures { result ≤ i }
+    {
+        let mut j = i;
+        while j > 0 && self.has(j, ATTACHED) {
+            j -= 1;
+        }
+        j
+    }
+
+    /// The first character after the sequence that holds `i`, or the end.
+    fn after(&self, i: usize) -> usize
+        requires { i < length self.now.units }
+    {
+        let mut j = i + 1;
+        while j < self.units.len() && self.has(j, ATTACHED) {
+            j += 1;
+        }
+        j
+    }
+
+    /// The class at `i`; none at the end.
+    fn at(&self, i: usize) -> Option<u8>
+        ensures { (c : ℕ) → result ≡ Some c → i < length self.now.units }
+    {
+        if i < self.units.len() { Some(self.units[i].class) } else { None }
+    }
+
+    /// The last character before `end` that is no space.
+    fn before_spaces(&self, end: usize) -> Option<usize>
+        requires { end ≤ length self.now.units }
+        ensures { (j : ℕ) → result ≡ Some j → j < end }
+    {
+        let mut j = end;
+        while j > 0 {
+            if self.units[j - 1].class != SP {
+                return Some(j - 1);
+            }
+            j -= 1;
+        }
+        None
+    }
+
+    /// Whether NU comes before `end` with only SY and IS between.
+    fn number_before(&self, end: usize) -> bool
+        requires { end ≤ length self.now.units }
+    {
+        let mut j = end;
+        while j > 0 {
+            let class = self.units[j - 1].class;
+            if class == NU {
+                return true;
+            }
+            if class != SY && class != IS {
+                return false;
+            }
+            j -= 1;
+        }
+        false
+    }
+
+    /// The class before the sequence that holds `i`; none at the start of the text.
+    fn class_before(&self, i: usize) -> Option<u8>
+        requires { i < length self.now.units }
+    {
+        let s = self.start(i);
+        if s > 0 { Some(self.units[s - 1].class) } else { None }
+    }
+
+    /// AK, AS or U+25CC, which LB28a has as `[◌]`.
+    fn aksara_base(&self, i: usize) -> bool {
+        self.at(i) == Some(AK) || self.at(i) == Some(AS) || self.flag(i, DOTTED_CIRCLE)
+    }
+
+    fn aksara_or_circle(&self, i: usize) -> bool {
+        self.at(i) == Some(AK) || self.flag(i, DOTTED_CIRCLE)
+    }
+
+    /// Whether U+FFFC stands for an object on one side of the place before `i`, and what is on the other lets a line end there.
+    fn wraps_at_object(&self, i: usize) -> bool
+        requires { (0 < i) × (i < length self.now.units) }
+    {
+        // A mark stays with what it stands on, and a joiner joins what follows it.
+        if self.has(i, ATTACHED) || self.units[i - 1].original == ZWJ {
+            return false;
+        }
+        let base = self.start(i - 1);
+        (self.is_object(base) && self.lets_wrap(i)) || (self.is_object(i) && self.lets_wrap(base))
+    }
+
+    fn is_object(&self, i: usize) -> bool
+        requires { i < length self.now.units }
+    {
+        self.units[i].original == CB && self.has(i, OBJECT)
+    }
+
+    fn lets_wrap(&self, i: usize) -> bool
+        requires { i < length self.now.units }
+    {
+        self.flag(i, NO_BREAK_SPACE) || !is_one_of(self.units[i].original, &[GL, WJ, ZWJ, BK, CR, LF, NL])
+    }
+
+    /// Whether a line may or must end before `i`, by LB4 to LB31.
+    fn before(&self, i: usize) -> Option<Break>
+        requires { (0 < i) × (i < length self.now.units) }
+    {
+        let a = self.units[i - 1].class;
+        let b = self.units[i].class;
+        let oa = self.units[i - 1].original;
+        let ob = self.units[i].original;
+        // LB4, LB5: after hard line breaks.
+        if oa == BK {
+            return Some(Break::Required);
+        }
+        if oa == CR && ob == LF {
+            return None;
+        }
+        if oa == CR || oa == LF || oa == NL {
+            return Some(Break::Required);
+        }
+        // LB6, LB7.
+        if is_one_of(ob, &[BK, CR, LF, NL]) {
+            return None;
+        }
+        if !self.has(i, ATTACHED) && (b == SP || b == ZW) {
+            return None;
+        }
+        // LB8: ZW SP* ÷.
+        let spaced = self.before_spaces(i);
+        if let Some(j) = spaced {
+            if self.units[j].class == ZW {
+                return Some(Break::Allowed);
+            }
+        }
+        // LB8a, LB9.
+        if oa == ZWJ || self.has(i, ATTACHED) {
+            return None;
+        }
+        // LB11, LB12, LB12a.
+        if a == WJ || b == WJ || a == GL {
+            return None;
+        }
+        if b == GL && !is_one_of(a, &[SP, HY, HH]) {
+            return None;
+        }
+        // LB13.
+        if is_one_of(b, &[CL, CP, EX, SY]) {
+            return None;
+        }
+        let spaced_class = match spaced {
+            Some(j) => Some(self.units[j].class),
+            None => None,
+        };
+        // LB14: OP SP* ×.
+        if spaced_class == Some(OP) {
+            return None;
+        }
+        // LB15a: (sot | BK | CR | LF | NL | OP | QU | GL | SP | ZW) [Pi & QU] SP* ×.
+        if let Some(j) = spaced {
+            if self.units[j].class == QU && self.flag(j, OPENING) {
+                match self.class_before(j) {
+                    None => return None,
+                    Some(c) => {
+                        if is_one_of(c, &[BK, CR, LF, NL, OP, QU, GL, SP, ZW]) {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        let next = self.after(i);
+        let next_class = self.at(next);
+        // LB15b: × [Pf & QU] (SP | GL | WJ | CL | QU | CP | EX | IS | SY | BK | CR | LF | NL | ZW | eot).
+        if b == QU && self.flag(i, CLOSING) {
+            match next_class {
+                None => return None,
+                Some(c) => {
+                    if is_one_of(c, &[SP, GL, WJ, CL, QU, CP, EX, IS, SY, BK, CR, LF, NL, ZW]) {
+                        return None;
+                    }
+                }
+            }
+        }
+        // LB15c, LB15d.
+        if a == SP && b == IS && next_class == Some(NU) {
+            return Some(Break::Allowed);
+        }
+        if b == IS {
+            return None;
+        }
+        // LB16: (CL | CP) SP* × NS. LB17: B2 SP* × B2.
+        if b == NS && (spaced_class == Some(CL) || spaced_class == Some(CP)) {
+            return None;
+        }
+        if b == B2 && spaced_class == Some(B2) {
+            return None;
+        }
+        // LB18.
+        if a == SP {
+            return Some(Break::Allowed);
+        }
+        // LB19.
+        if b == QU && !self.flag(i, OPENING) {
+            return None;
+        }
+        if a == QU && !self.flag(i - 1, CLOSING) {
+            return None;
+        }
+        // LB19a: unresolved quotation marks not surrounded by East Asian characters.
+        if b == QU && !self.flag(i - 1, EAST_ASIAN) {
+            return None;
+        }
+        if b == QU && (!self.flag(next, EAST_ASIAN)) {
+            return None;
+        }
+        if a == QU && !self.flag(i, EAST_ASIAN) {
+            return None;
+        }
+        if a == QU {
+            let s = self.start(i - 1);
+            if s == 0 || !self.flag(s - 1, EAST_ASIAN) {
+                return None;
+            }
+        }
+        // LB20.
+        if a == CB || b == CB {
+            return Some(Break::Allowed);
+        }
+        // LB20a: (sot | BK | CR | LF | NL | SP | ZW | CB | GL) (HY | HH) × (AL | HL).
+        if (a == HY || a == HH) && (b == AL || b == HL) {
+            match self.class_before(i - 1) {
+                None => return None,
+                Some(c) => {
+                    if is_one_of(c, &[BK, CR, LF, NL, SP, ZW, CB, GL]) {
+                        return None;
+                    }
+                }
+            }
+        }
+        // LB21.
+        if is_one_of(b, &[BA, HH, HY, NS]) || a == BB {
+            return None;
+        }
+        // LB21a: HL (HY | HH) × [^HL]. LB21b: SY × HL. LB22: × IN.
+        if (a == HY || a == HH) && b != HL && self.class_before(i - 1) == Some(HL) {
+            return None;
+        }
+        if a == SY && b == HL {
+            return None;
+        }
+        if b == IN {
+            return None;
+        }
+        // LB23, LB23a, LB24.
+        if ((a == AL || a == HL) && b == NU) || (a == NU && (b == AL || b == HL)) {
+            return None;
+        }
+        if (a == PR && is_one_of(b, &[ID, EB, EM])) || (is_one_of(a, &[ID, EB, EM]) && b == PO) {
+            return None;
+        }
+        if ((a == PR || a == PO) && (b == AL || b == HL)) || ((a == AL || a == HL) && (b == PR || b == PO)) {
+            return None;
+        }
+        // LB25: numbers.
+        if b == PO || b == PR {
+            if (a == CL || a == CP) && self.number_before(self.start(i - 1)) {
+                return None;
+            }
+            if self.number_before(i) {
+                return None;
+            }
+        }
+        if a == PO || a == PR {
+            if b == NU {
+                return None;
+            }
+            if b == OP {
+                if next_class == Some(NU) {
+                    return None;
+                }
+                if next_class == Some(IS) && self.at(self.after(next)) == Some(NU) {
+                    return None;
+                }
+            }
+        }
+        if (a == HY || a == IS) && b == NU {
+            return None;
+        }
+        if b == NU && self.number_before(i) {
+            return None;
+        }
+        // LB26, LB27: Korean syllable blocks.
+        if (a == JL && is_one_of(b, &[JL, JV, H2, H3])) || ((a == JV || a == H2) && (b == JV || b == JT)) ||
+            ((a == JT || a == H3) && b == JT)
+        {
+            return None;
+        }
+        if (is_one_of(a, &[JL, JV, JT, H2, H3]) && b == PO) || (a == PR && is_one_of(b, &[JL, JV, JT, H2, H3])) {
+            return None;
+        }
+        // LB28.
+        if (a == AL || a == HL) && (b == AL || b == HL) {
+            return None;
+        }
+        // LB28a: Brahmic orthographic syllables.
+        if a == AP && self.aksara_base(i) {
+            return None;
+        }
+        if self.aksara_base(i - 1) && (b == VF || b == VI) {
+            return None;
+        }
+        if a == VI && self.aksara_or_circle(i) {
+            let s = self.start(i - 1);
+            if s > 0 && self.aksara_base(s - 1) {
+                return None;
+            }
+        }
+        if self.aksara_base(i - 1) && self.aksara_base(i) && next_class == Some(VF) {
+            return None;
+        }
+        // LB29, LB30.
+        if a == IS && (b == AL || b == HL) {
+            return None;
+        }
+        if is_one_of(a, &[AL, HL, NU]) && b == OP && !self.flag(i, EAST_ASIAN) {
+            return None;
+        }
+        if a == CP && !self.flag(i - 1, EAST_ASIAN) && is_one_of(b, &[AL, HL, NU]) {
+            return None;
+        }
+        // LB30a, LB30b.
+        if a == RI && b == RI && self.has(i - 1, ODD_FLAG) {
+            return None;
+        }
+        if b == EM && (a == EB || self.flag(i - 1, UNASSIGNED_PICTURE)) {
+            return None;
+        }
+        // LB31.
+        Some(Break::Allowed)
+    }
+}

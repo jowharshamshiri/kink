@@ -1,0 +1,269 @@
+// Copyright 2026 The kink contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes src/tables.rt into the folder OUT, made from the files of the Unicode Character Database that fetch.sh puts in the
+//! folder DATA:
+//!
+//!     table DATA OUT
+//!
+//! It stops at anything in the files that it does not know. Before it writes the table of three levels, it reads every code
+//! point back.
+
+#![dialect(Rust)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+const CODES: usize = 0x110000;
+
+/// The numbers of code points to a page and to a cell of a table of three levels. src/lookup.rt has them too.
+const PAGE: usize = 512;
+const CELL: usize = 16;
+
+fn number(text: &str) -> usize {
+    usize::from_str_radix(text.trim(), 16).expect("a code point")
+}
+
+/// `A..B` or `A`, as its first and last.
+fn range(text: &str) -> (usize, usize) {
+    match text.trim().split_once("..") {
+        Some((first, last)) => (number(first), number(last)),
+        None => (number(text), number(text)),
+    }
+}
+
+/// The files, each by its lines without comments.
+struct Data {
+    folder: String,
+}
+
+impl Data {
+    fn whole(&self, file: &str) -> String {
+        std::fs::read_to_string(format!("{}/{file}", self.folder)).expect(file)
+    }
+
+    /// The fields of each line.
+    fn rows(&self, file: &str) -> Vec<Vec<String>> {
+        let mut out = Vec::new();
+        for line in self.whole(file).lines() {
+            let line = line.split('#').next().unwrap();
+            if !line.trim().is_empty() {
+                out.push(line.split(';').map(|field| field.trim().to_string()).collect());
+            }
+        }
+        out
+    }
+
+    /// The value of each code point, as its number in `names`: what the file lists in its `field`th field of the lines that have
+    /// `key` before it, or else `other`.
+    fn valued(&self, file: &str, key: Option<&str>, field: usize, other: &str, names: &[&str]) -> Vec<usize> {
+        let find = |name: &str| names.iter().position(|v| *v == name).unwrap_or_else(|| panic!("{file}: {name}"));
+        let mut out = vec![find(other); CODES];
+        let mut count = 0;
+        for row in self.rows(file) {
+            if key.is_some_and(|key| row[1] != key) {
+                continue;
+            }
+            assert!(row.len() == field + 1, "{file}: {row:?}");
+            let (first, last) = range(&row[0]);
+            out[first..=last].fill(find(&row[field]));
+            count += 1;
+        }
+        assert!(count > 0, "{file} has no {key:?}");
+        out
+    }
+
+    /// The one value that a file gives to what it does not list.
+    fn has_default(&self, file: &str, value: &str) {
+        let found: Vec<String> = self.whole(file).lines().filter_map(|l| l.strip_prefix("# @missing: ")).map(|l| l.replace(' ', "")).collect();
+        assert!(found == [format!("0000..10FFFF;{value}")], "{file}: other defaults: {found:?}");
+    }
+
+    /// Each code point's General_Category.
+    fn categories(&self) -> Vec<String> {
+        let mut out = vec![String::from("Cn"); CODES];
+        let mut first_of_range = None;
+        for line in self.whole("UnicodeData.txt").lines() {
+            let fields: Vec<&str> = line.split(';').collect();
+            assert!(fields.len() == 15, "UnicodeData.txt: {line}");
+            let code = number(fields[0]);
+            if fields[1].ends_with(", First>") {
+                first_of_range = Some(code);
+                continue;
+            }
+            let first = first_of_range.take().unwrap_or(code);
+            assert!((first != code) == fields[1].ends_with(", Last>"), "UnicodeData.txt: {line}");
+            out[first..=code].fill(String::from(fields[2]));
+        }
+        assert!(first_of_range.is_none());
+        out
+    }
+}
+
+/// The text of a file with tables, and how many bytes the tables take.
+struct Out {
+    text: String,
+    bytes: usize,
+}
+
+impl Out {
+    fn table(&mut self, note: &str, name: &str, kind: &str, size: usize, values: &[String]) {
+        self.bytes += size * values.len();
+        writeln!(self.text, "\n/// {note}\npub static {name}: [{kind}; {}] = [", values.len()).unwrap();
+        let mut line = String::from("   ");
+        for value in values {
+            if line.len() + value.len() + 2 > 124 {
+                writeln!(self.text, "{line}").unwrap();
+                line = String::from("   ");
+            }
+            write!(line, " {value},").unwrap();
+        }
+        writeln!(self.text, "{line}\n];").unwrap();
+    }
+
+    fn integers(&mut self, note: &str, name: &str, kind: &str, values: &[usize]) {
+        let (size, most) = match kind {
+            "u8" => (1, 0xff),
+            "u16" => (2, 0xffff),
+            "u32" => (4, 0xffff_ffff),
+            "u64" => (8, usize::MAX),
+            _ => panic!("{kind}"),
+        };
+        assert!(values.iter().all(|&v| v <= most), "{name}: a number is too large");
+        self.table(note, name, kind, size, &values.iter().map(|v| v.to_string()).collect::<Vec<_>>());
+    }
+
+    /// A table of three levels: `NAME_TOP` has each page's place in `NAME_MIDDLE`, which has each cell's in `NAME_LEAF`.
+    fn levels(&mut self, note: &str, name: &str, kind: &str, values: &[usize]) {
+        let (cells, leaf) = shared(values, CELL);
+        let (top, middle) = shared(&cells, PAGE / CELL);
+        for code in 0..CODES {
+            let cell = middle[top[code / PAGE] * (PAGE / CELL) + code / CELL % (PAGE / CELL)];
+            assert!(leaf[cell * CELL + code % CELL] == values[code], "{name}: {code:x} does not read back");
+        }
+        self.integers(note, &format!("{name}_TOP"), "u8", &top);
+        self.integers("The cells of its pages.", &format!("{name}_MIDDLE"), "u16", &middle);
+        self.integers("The values of its cells.", &format!("{name}_LEAF"), kind, &leaf);
+    }
+}
+
+/// The blocks of `values`, each kept once, and which one stands at each place.
+fn shared(values: &[usize], block: usize) -> (Vec<usize>, Vec<usize>) {
+    let mut seen: BTreeMap<&[usize], usize> = BTreeMap::new();
+    let (mut places, mut kept) = (Vec::new(), Vec::new());
+    for part in values.chunks(block) {
+        let next = seen.len();
+        let place = *seen.entry(part).or_insert(next);
+        if place == next {
+            kept.extend_from_slice(part);
+        }
+        places.push(place);
+    }
+    (places, kept)
+}
+
+/// The distinct values in the order of their first appearance, and the number of each code point's.
+fn numbered<T: Clone + Ord>(values: &[T]) -> (Vec<usize>, Vec<T>) {
+    let mut seen: BTreeMap<T, usize> = BTreeMap::new();
+    let (mut places, mut kept) = (Vec::new(), Vec::new());
+    for value in values {
+        let next = seen.len();
+        let place = *seen.entry(value.clone()).or_insert(next);
+        if place == next {
+            kept.push(value.clone());
+        }
+        places.push(place);
+    }
+    (places, kept)
+}
+
+/// Grapheme_Cluster_Break, Indic_Conjunct_Break, Word_Break and Line_Break: the names in the files, and in src/tables.rt.
+const CLUSTER: [(&str, &str); 14] = [("Other", "OTHER"), ("CR", "CR"), ("LF", "LF"), ("Control", "CONTROL"), ("Extend", "EXTEND"), ("ZWJ", "ZWJ"),
+    ("Regional_Indicator", "FLAG"), ("Prepend", "PREPEND"), ("SpacingMark", "SPACING_MARK"), ("L", "L"), ("V", "V"), ("T", "T"), ("LV", "LV"),
+    ("LVT", "LVT")];
+const CONJUNCT: [(&str, &str); 4] = [("None", "NONE"), ("Consonant", "CONSONANT"), ("Linker", "LINKER"), ("Extend", "EXTEND")];
+const WORD: [(&str, &str); 19] = [("Other", "OTHER"), ("CR", "CR"), ("LF", "LF"), ("Newline", "NEWLINE"), ("Extend", "EXTEND"), ("ZWJ", "ZWJ"),
+    ("Format", "FORMAT"), ("Regional_Indicator", "FLAG"), ("Katakana", "KATAKANA"), ("Hebrew_Letter", "HEBREW_LETTER"), ("ALetter", "LETTER"),
+    ("Single_Quote", "SINGLE_QUOTE"), ("Double_Quote", "DOUBLE_QUOTE"), ("MidNumLet", "MID_NUM_LET"), ("MidLetter", "MID_LETTER"),
+    ("MidNum", "MID_NUM"), ("Numeric", "NUMERIC"), ("ExtendNumLet", "EXTEND_NUM_LET"), ("WSegSpace", "SPACE")];
+/// Those that LB1 resolves whatever the text are not among them: AI, SG, XX and SA.
+const LINE: [&str; 45] = ["BK", "CR", "LF", "NL", "SP", "ZW", "ZWJ", "CM", "WJ", "GL", "OP", "CL", "CP", "QU", "EX", "SY", "IS", "NU", "PR",
+    "PO", "AL", "HL", "ID", "IN", "HY", "HH", "BA", "BB", "B2", "NS", "CB", "EB", "EM", "RI", "JL", "JV", "JT", "H2", "H3", "CJ", "AK", "AP", "AS",
+    "VF", "VI"];
+const FLAGS: [(&str, &str); 7] = [("EAST_ASIAN", "East_Asian_Width F, W or H."), ("OPENING", "General_Category Pi."),
+    ("CLOSING", "General_Category Pf."), ("UNASSIGNED_PICTURE", "Extended_Pictographic, without a character yet."),
+    ("SOUTHEAST_ASIAN", "Line_Break SA, but no mark."), ("DOTTED_CIRCLE", "U+25CC."), ("NO_BREAK_SPACE", "U+00A0.")];
+
+/// A module with a number for each of the names.
+fn module(out: &mut Out, name: &str, about: &str, names: &[&str]) {
+    writeln!(out.text, "\n/// {about}\npub mod {name} {{").unwrap();
+    for (i, name) in names.iter().enumerate() {
+        writeln!(out.text, "    pub const {name}: u8 = {i};").unwrap();
+    }
+    writeln!(out.text, "}}").unwrap();
+}
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().collect();
+    assert!(arguments.len() == 3, "usage: table DATA OUT");
+    let data = Data { folder: arguments[1].clone() };
+    for file in ["DerivedCoreProperties", "EastAsianWidth", "LineBreak", "GraphemeBreakProperty", "WordBreakProperty"] {
+        let version = format!("# {file}-18.0.0.txt");
+        assert!(data.whole(&format!("{file}.txt")).lines().next() == Some(version.as_str()), "{file} is of another version");
+    }
+    assert!(data.whole("emoji-data.txt").contains("Version: 18.0"), "emoji-data is of another version");
+
+    let firsts = |names: &[(&'static str, &'static str)]| names.iter().map(|n| n.0).collect::<Vec<_>>();
+    let seconds = |names: &[(&'static str, &'static str)]| names.iter().map(|n| n.1).collect::<Vec<_>>();
+    data.has_default("GraphemeBreakProperty.txt", "Other");
+    data.has_default("WordBreakProperty.txt", "Other");
+    let cluster = data.valued("GraphemeBreakProperty.txt", None, 1, "Other", &firsts(&CLUSTER));
+    let conjunct = data.valued("DerivedCoreProperties.txt", Some("InCB"), 2, "None", &firsts(&CONJUNCT));
+    let word = data.valued("WordBreakProperty.txt", None, 1, "Other", &firsts(&WORD));
+    let picture = data.valued("emoji-data.txt", Some("Extended_Pictographic"), 1, "", &["", "Extended_Pictographic"]);
+    let widths = ["N", "A", "H", "Na", "F", "W"];
+    let width = data.valued("EastAsianWidth.txt", None, 1, "N", &widths);
+    let mut listed = LINE.to_vec();
+    listed.extend(["AI", "SG", "XX", "SA"]);
+    let mut line = data.valued("LineBreak.txt", None, 1, "XX", &listed);
+    let category = data.categories();
+    let class = |name: &str| LINE.iter().position(|v| *v == name).unwrap();
+    assert!((0..CODES).all(|c| (line[c] == class("CB")) == (c == 0xfffc)), "a character other than U+FFFC is of class CB");
+    assert!(line[0xa0] == class("GL") && line[0x25cc] == class("AL"), "U+00A0 or U+25CC is of another class");
+    let mut flags = vec![0; CODES];
+    for c in 0..CODES {
+        // LB1, but for CJ, which depends on the rules asked for.
+        let is_southeast_asian = listed[line[c]] == "SA";
+        let is_mark = category[c] == "Mn" || category[c] == "Mc";
+        if line[c] >= LINE.len() {
+            line[c] = class(if is_southeast_asian && is_mark { "CM" } else { "AL" });
+        }
+        let held = [matches!(widths[width[c]], "F" | "W" | "H"), category[c] == "Pi", category[c] == "Pf",
+            picture[c] == 1 && category[c] == "Cn", is_southeast_asian && !is_mark, c == 0x25cc, c == 0xa0];
+        flags[c] = held.iter().enumerate().map(|(i, &is)| (is as usize) << i).sum();
+    }
+    let records: Vec<[usize; 6]> = (0..CODES).map(|c| [cluster[c], conjunct[c], picture[c], word[c], line[c], flags[c]]).collect();
+    let (record, records) = numbered(&records);
+
+    let mut out = Out { text: String::from("// Copyright 2026 The kink contributors\n// SPDX-License-Identifier: Apache-2.0 AND Unicode-3.0\n\n\
+        //! The tables of characters.\n//!\n//! Made from the Unicode Character Database 18.0.0, whose licence NOTICE has. conformance/table/ writes this file: do not\n\
+        //! edit it.\n"), bytes: 0 };
+    writeln!(out.text, "\n/// The version of Unicode that the tables are made from.\npub const UNICODE_VERSION: (u8, u8, u8) = (18, 0, 0);").unwrap();
+    module(&mut out, "cluster", "Grapheme_Cluster_Break.", &seconds(&CLUSTER));
+    module(&mut out, "conjunct", "Indic_Conjunct_Break.", &seconds(&CONJUNCT));
+    module(&mut out, "word", "Word_Break.", &seconds(&WORD));
+    module(&mut out, "line", "Line_Break, after LB1 but for CJ.", &LINE);
+    writeln!(out.text, "\n/// The bits of `RECORD_FLAGS`.").unwrap();
+    for (i, (name, about)) in FLAGS.iter().enumerate() {
+        writeln!(out.text, "/// {about}\npub const {name}: u8 = {};", 1 << i).unwrap();
+    }
+    out.levels("Each character's record, by its page.", "RECORD", "u8", &record);
+    for (field, name, about) in [(0, "CLUSTER", "The Grapheme_Cluster_Break"), (1, "CONJUNCT", "The Indic_Conjunct_Break"),
+        (2, "PICTURE", "Whether it is Extended_Pictographic, 1 or 0,"), (3, "WORD", "The Word_Break"), (4, "LINE", "The Line_Break"),
+        (5, "FLAGS", "The other properties")]
+    {
+        out.integers(&format!("{about} of each record."), &format!("RECORD_{name}"), "u8", &records.iter().map(|r| r[field]).collect::<Vec<_>>());
+    }
+    std::fs::write(format!("{}/tables.rt", arguments[2]), &out.text).expect("OUT/tables.rt");
+    println!("{} records; {} bytes of tables", records.len(), out.bytes);
+}

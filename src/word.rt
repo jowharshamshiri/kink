@@ -1,0 +1,151 @@
+// Copyright 2026 The kink contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Words: rules WB3 to WB16 of UAX #29.
+
+use crate::cluster::cut;
+use crate::lookup::Record;
+use crate::tables::word::*;
+
+/// The parts of a text that are words or stand between words, each with the byte where it starts.
+#[derive(Clone, Copy, Debug)]
+pub struct Words<'a> {
+    left: &'a str,
+    /// Where `left` starts in the text.
+    at: usize,
+}
+
+/// The words of `text` and what stands between them: spaces and punctuation, most of them one part for each character. A part is a word if
+/// it has a letter or a digit: `part.chars().any(char::is_alphanumeric)`.
+pub fn words<'a>(text: &'a str) -> Words<'a>
+    ensures ends { length result.left.now < specs.endless }
+{
+    Words { left: text, at: 0 }
+}
+
+fn is_line_end(class: u8) -> bool {
+    class == CR || class == LF || class == NEWLINE
+}
+
+/// Whether WB4 passes over it.
+fn is_ignored(class: u8) -> bool {
+    class == EXTEND || class == FORMAT || class == ZWJ
+}
+
+fn is_letter(class: u8) -> bool {
+    class == LETTER || class == HEBREW_LETTER
+}
+
+/// Whether it may stand inside a word: between two letters, as in `can't`, or between two digits, as in `3.5`.
+fn is_between(class: u8, letters: bool) -> bool {
+    class == MID_NUM_LET || class == SINGLE_QUOTE || class == (if letters { MID_LETTER } else { MID_NUM })
+}
+
+/// The class of the first character of `left` that WB4 does not pass over; OTHER at the end.
+fn first_class(left: &str) -> u8 {
+    for c in left.chars() {
+        let class = Record::of(c).word();
+        if !is_ignored(class) {
+            return class;
+        }
+    }
+    OTHER
+}
+
+/// How a part goes on after what it has so far.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// It ends.
+    Ends,
+    Joined,
+    /// Joined, and so is what comes after: a letter or a digit, on whose account this is.
+    JoinedWithNext,
+}
+
+/// What WB5 to WB16 say of `next` after `before`, of two characters that WB4 does not pass over. `left` is what follows `next`, and `is_odd`
+/// whether the flags' letters up to `before` are odd in number.
+fn joint(before: u8, next: u8, left: &str, is_odd: bool) -> Next {
+    // WB5, WB8 to WB10, WB13 to WB13b.
+    let is_word = is_letter(before) || before == NUMERIC;
+    let goes_on = is_letter(next) || next == NUMERIC;
+    if is_word && goes_on || before == KATAKANA && next == KATAKANA
+        || (is_word || before == KATAKANA || before == EXTEND_NUM_LET) && next == EXTEND_NUM_LET
+        || before == EXTEND_NUM_LET && (goes_on || next == KATAKANA)
+    {
+        return Next::Joined;
+    }
+    // WB6 and WB7, WB7b and WB7c, WB11 and WB12.
+    if is_letter(before) && is_between(next, true) && is_letter(first_class(left))
+        || before == HEBREW_LETTER && next == DOUBLE_QUOTE && first_class(left) == HEBREW_LETTER
+        || before == NUMERIC && is_between(next, false) && first_class(left) == NUMERIC
+    {
+        return Next::JoinedWithNext;
+    }
+    // WB7a.
+    if before == HEBREW_LETTER && next == SINGLE_QUOTE {
+        return Next::Joined;
+    }
+    // WB15, WB16.
+    if before == FLAG && next == FLAG && is_odd {
+        return Next::Joined;
+    }
+    Next::Ends
+}
+
+impl<'a> Iterator for Words<'a> {
+    type Item = (usize, &'a str);
+
+    ghost next_gives = { specs.Lifted specs.Gives_word };
+    ghost remaining = { specs.words_left };
+
+    fn next(&mut self) -> Option<(usize, &'a str)> {
+        if self.left.len() == 0 {
+            return None;
+        }
+        let (part, rest) = cut(self.left, after_part(self.left));
+        let at = self.at;
+        self.at = at.saturating_add(part.len());
+        self.left = rest;
+        Some((at, part))
+    }
+}
+
+/// What follows the first part of `text`.
+fn after_part<'a>(text: &'a str) -> &'a str
+    ensures ends { specs.Ends text.now result.now }
+    ensures shorter { 0 < length text.now → length result.now < length text.now }
+{
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else { return text };
+    // The class of the character before, and of the last one that WB4 does not pass over.
+    let mut last = Record::of(first).word();
+    let mut before = last;
+    let mut is_odd = before == FLAG;
+    let mut is_promised = false;
+    'part: loop {
+        let rest = chars.as_str();
+        let Some(c) = chars.next() else { return rest };
+        let record = Record::of(c);
+        let class = record.word();
+        // WB3, WB3a. WB3b needs nothing, since no rule joins the end of a line to what is before.
+        if last == CR && class == LF {
+            return chars.as_str();
+        }
+        if is_line_end(last) {
+            return rest;
+        }
+        // WB3c, WB3d, WB4.
+        if !(last == ZWJ && record.is_picture() || last == SPACE && class == SPACE || is_ignored(class)) {
+            let next = if is_promised { Next::Joined } else { joint(before, class, chars.as_str(), is_odd) };
+            if next == Next::Ends {
+                return rest;
+            }
+            is_promised = next == Next::JoinedWithNext;
+        }
+        if !is_ignored(class) {
+            before = class;
+            is_odd = class == FLAG && !is_odd;
+        }
+        last = class;
+    }
+}

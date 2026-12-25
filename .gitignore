@@ -1,0 +1,7 @@
+# Bazel's links and state, and the link to the toolchain.
+bazel-*
+MODULE.bazel.lock
+.rack/
+rack.lock
+# Unicode's files, which conformance/run.sh fetches.
+conformance/data/

@@ -1,0 +1,25 @@
+// Copyright 2026 The kink contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Where text may be cut: into the characters that a reader sees (extended grapheme clusters) and into words, by UAX #29, and into
+//! lines, by UAX #14, at Unicode 18.0.0.
+//!
+//! Every function ends, does not panic and stays in bounds, on any input. That the answers are Unicode's is tested on every case of
+//! its three test files, and not proved.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod cluster;
+mod line;
+mod lookup;
+mod tables;
+mod word;
+
+pub use cluster::{ClusterBreaker, Clusters, clusters};
+pub use line::{Break, Letters, LineRules, breaks_before, line_breaks};
+pub use tables::UNICODE_VERSION;
+pub use word::{Words, words};
+
+#[cfg(test)]
+mod tests;

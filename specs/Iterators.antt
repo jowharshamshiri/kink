@@ -1,0 +1,37 @@
+-- Copyright 2026 The kink contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That the iterators end: each part that one gives leaves less of the text. And what a proof says of cutting a text.
+
+pub from Rattle.core.specs.Text.Str use IsBoundary
+pub from Rattle.core.specs.Traits.Iterator use Lifted
+pub from Rattle.core.specs.Traits.Iterator.Ending use endless
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Iterator.Ending use Remaining
+from Rattle.kink.types use cluster-Clusters, word-Words
+from RattleGenerated.Prelude use List, None, Option, Some, length, ℕ, ⊤, ◌++◌, ◌<◌, ◌≡◌
+
+abbrev pub Leaves_less : {A : Type 0} → (before : ℕ) → Option A → (after : ℕ) → Type 0
+Leaves_less _ None _ = ⊤
+Leaves_less before (Some _) after = after < before
+
+abbrev pub Gives_cluster : {A : Type 0} → cluster-Clusters → Option A → cluster-Clusters → Type 0
+Gives_cluster before it after = Leaves_less (length before.left.now) it (length after.left.now)
+
+abbrev pub clusters_left {ℓ} : {A : Type 0} → Remaining (Lifted {ℓ} (Gives_cluster {A = A}))
+clusters_left = record {
+  at_most = λ it. length it.left.now;
+  shrinks = λ before x after step _. let it = step.lower in grind auto;
+}
+
+abbrev pub Gives_word : {A : Type 0} → word-Words → Option A → word-Words → Type 0
+Gives_word before it after = Leaves_less (length before.left.now) it (length after.left.now)
+
+abbrev pub words_left {ℓ} : {A : Type 0} → Remaining (Lifted {ℓ} (Gives_word {A = A}))
+words_left = record {
+  at_most = λ it. length it.left.now;
+  shrinks = λ before x after step _. let it = step.lower in grind auto;
+}
+
+abbrev pub Ends : (text rest : List ℕ) → Type 0
+Ends text rest = (front : List ℕ) × (text ≡ front ++ rest)

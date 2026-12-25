@@ -1,0 +1,268 @@
+// Copyright 2026 The kink contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Clusters: rules GB3 to GB13 of UAX #29.
+
+use crate::lookup::Record;
+use crate::tables::cluster::*;
+use crate::tables::conjunct;
+
+/// What two characters side by side say of the place between them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pair {
+    Apart,
+    Joined,
+    /// Joined if the marks before the second, a consonant, have a linker among them (GB9c).
+    ByConjunct,
+    /// Joined if a picture comes before the joiner, with only marks between (GB11).
+    ByPicture,
+    /// Joined if the number of flags' letters before the second is odd (GB12, GB13).
+    ByFlags,
+}
+
+fn pair(before: u8, c: Record) -> Pair {
+    let next = c.cluster();
+    if before == CR && next == LF {
+        return Pair::Joined;
+    }
+    if before == CR || before == LF || before == CONTROL || next == CR || next == LF || next == CONTROL {
+        return Pair::Apart;
+    }
+    if before == L && (next == L || next == V || next == LV || next == LVT) {
+        return Pair::Joined;
+    }
+    if (before == LV || before == V) && (next == V || next == T) {
+        return Pair::Joined;
+    }
+    if (before == LVT || before == T) && next == T {
+        return Pair::Joined;
+    }
+    if next == EXTEND || next == ZWJ || next == SPACING_MARK || before == PREPEND {
+        return Pair::Joined;
+    }
+    if c.conjunct() == conjunct::CONSONANT {
+        return Pair::ByConjunct;
+    }
+    if before == ZWJ && c.is_picture() {
+        return Pair::ByPicture;
+    }
+    if before == FLAG && next == FLAG {
+        return Pair::ByFlags;
+    }
+    Pair::Apart
+}
+
+/// Whether GB9c lets it stand between two consonants.
+fn is_in_conjunct(c: Record) -> bool {
+    c.conjunct() == conjunct::LINKER || c.conjunct() == conjunct::EXTEND
+}
+
+/// Finds clusters in text that comes one character at a time.
+#[derive(Clone, Copy, Debug)]
+pub struct ClusterBreaker {
+    /// The Grapheme_Cluster_Break of the character before; none at the start.
+    before: Option<u8>,
+    /// Whether the marks just before have a linker among them.
+    has_linker: bool,
+    /// Whether a picture comes before, with only marks between.
+    has_picture: bool,
+    /// The same for the character before that one.
+    had_picture: bool,
+    /// Whether the number of flags' letters just before is odd.
+    is_odd: bool,
+}
+
+impl ClusterBreaker {
+    /// At the start of a text.
+    pub fn new() -> ClusterBreaker {
+        ClusterBreaker { before: None, has_linker: false, has_picture: false, had_picture: false, is_odd: false }
+    }
+
+    /// Takes the next character of the text, and says whether a cluster starts at it. One does at the first.
+    pub fn push(&mut self, c: char) -> bool {
+        let record = Record::of(c);
+        let is_joined = match self.before {
+            None => false,
+            Some(before) => match pair(before, record) {
+                Pair::Apart => false,
+                Pair::Joined => true,
+                Pair::ByConjunct => self.has_linker,
+                Pair::ByPicture => self.had_picture,
+                Pair::ByFlags => self.is_odd,
+            },
+        };
+        let class = record.cluster();
+        self.before = Some(class);
+        self.has_linker = is_in_conjunct(record) && (self.has_linker || record.conjunct() == conjunct::LINKER);
+        self.had_picture = self.has_picture;
+        self.has_picture = record.is_picture() || class == EXTEND && self.has_picture;
+        self.is_odd = class == FLAG && !self.is_odd;
+        !is_joined
+    }
+}
+
+/// The clusters of a text, each with the byte where it starts. It goes from both ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Clusters<'a> {
+    left: &'a str,
+    /// Where `left` starts in the text.
+    at: usize,
+    /// Whether the number of flags' letters at the end of `left` is odd, if they were counted.
+    is_odd: Option<bool>,
+}
+
+/// The clusters of `text`: what a reader takes for one character, such as a letter with its accents, or a picture made of several.
+pub fn clusters<'a>(text: &'a str) -> Clusters<'a>
+    ensures ends { length result.left.now < specs.endless }
+{
+    Clusters { left: text, at: 0, is_odd: None }
+}
+
+impl<'a> Iterator for Clusters<'a> {
+    type Item = (usize, &'a str);
+
+    ghost next_gives = { specs.Lifted specs.Gives_cluster };
+    ghost remaining = { specs.clusters_left };
+
+    fn next(&mut self) -> Option<(usize, &'a str)> {
+        if self.left.len() == 0 {
+            return None;
+        }
+        let (cluster, rest) = cut(self.left, after_cluster(self.left));
+        let at = self.at;
+        self.at = at.saturating_add(cluster.len());
+        self.left = rest;
+        Some((at, cluster))
+    }
+}
+
+impl<'a> DoubleEndedIterator for Clusters<'a> {
+    ghost next_back_gives = { specs.Lifted specs.Gives_cluster };
+    ghost remaining_back = { specs.clusters_left };
+
+    fn next_back(&mut self) -> Option<(usize, &'a str)> {
+        if self.left.len() == 0 {
+            return None;
+        }
+        let (start, is_odd) = last_cluster(self.left, self.is_odd);
+        let (rest, cluster) = self.left.split_at(start);
+        self.left = rest;
+        self.is_odd = is_odd;
+        Some((self.at.saturating_add(start), cluster))
+    }
+}
+
+/// Cuts `text` before `rest`, which it ends with.
+pub fn cut<'a>(text: &'a str, rest: &str) -> (&'a str, &'a str)
+    requires { specs.Ends text.now rest.now }
+    ensures { length result.1.now ≡ length rest.now }
+{
+    // A proof learns from this that `rest` is UTF-8, so that it begins between two characters.
+    let _is_utf8 = rest.is_char_boundary(0);
+    text.split_at(text.len() - rest.len())
+}
+
+/// What follows the first cluster of `text`.
+fn after_cluster<'a>(text: &'a str) -> &'a str
+    ensures ends { specs.Ends text.now result.now }
+    ensures shorter { 0 < length text.now → length result.now < length text.now }
+{
+    let mut chars = text.chars();
+    let mut breaker = ClusterBreaker::new();
+    if let Some(first) = chars.next() {
+        let _ = breaker.push(first);
+    }
+    'cluster: loop {
+        let rest = chars.as_str();
+        match chars.next() {
+            Some(c) => {
+                if breaker.push(c) {
+                    return rest;
+                }
+            }
+            None => return rest,
+        }
+    }
+}
+
+/// Where the last cluster of `text` starts. `is_odd` is whether the number of flags' letters at its end is odd, if they were counted,
+/// and then the same of what is before the cluster.
+fn last_cluster(text: &str, is_odd: Option<bool>) -> (usize, Option<bool>)
+    ensures boundary { specs.IsBoundary text.now result.0 }
+    ensures before { 0 < length text.now → result.0 < length text.now }
+{
+    let mut chars = text.chars();
+    let Some(last) = chars.next_back() else { return (0, None) };
+    let mut c = Record::of(last);
+    let mut is_odd = is_odd;
+    'cluster: loop {
+        let front = chars.as_str();
+        // What the flags' letters counted say of the text without `c`.
+        is_odd = match is_odd {
+            Some(odd) if c.cluster() == FLAG => Some(!odd),
+            _ => None,
+        };
+        let Some(next) = chars.next_back() else { return (front.len(), is_odd) };
+        let before = Record::of(next);
+        let is_joined = match pair(before.cluster(), c) {
+            Pair::Apart => false,
+            Pair::Joined => true,
+            Pair::ByConjunct => ends_with_linker(front),
+            Pair::ByPicture => ends_with_picture(front),
+            Pair::ByFlags => {
+                let odd = match is_odd {
+                    Some(odd) => odd,
+                    None => ends_with_odd_flags(front),
+                };
+                is_odd = Some(odd);
+                odd
+            }
+        };
+        if !is_joined {
+            return (front.len(), is_odd);
+        }
+        c = before;
+    }
+}
+
+/// Whether the marks at the end of `text` have a linker among them.
+fn ends_with_linker(text: &str) -> bool {
+    for c in text.chars().rev() {
+        let record = Record::of(c);
+        if record.conjunct() == conjunct::LINKER {
+            return true;
+        }
+        if !is_in_conjunct(record) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether `text` ends with a picture, marks and one more character, which is a joiner.
+fn ends_with_picture(text: &str) -> bool {
+    let mut left = text.chars();
+    let _ = left.next_back();
+    for c in left.rev() {
+        let record = Record::of(c);
+        if record.is_picture() {
+            return true;
+        }
+        if record.cluster() != EXTEND {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether the number of flags' letters at the end of `text` is odd.
+fn ends_with_odd_flags(text: &str) -> bool {
+    let mut is_odd = false;
+    for c in text.chars().rev() {
+        if Record::of(c).cluster() != FLAG {
+            return is_odd;
+        }
+        is_odd = !is_odd;
+    }
+    is_odd
+}

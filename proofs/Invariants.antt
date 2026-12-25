@@ -1,0 +1,66 @@
+-- Copyright 2026 The kink contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The searches stay within the text, and each step leaves less of it.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.kink.crate.given use
+    cluster-after_cluster-given, cluster-last_cluster-given, word-after_part-given,
+    line-breaks_before-given, line-impl-Units-after-given, line-impl-Units-before_spaces-given,
+    line-impl-Units-number_before-given, line-impl-Units-start-given
+from RattleGenerated.Prelude use None, Some, length, ⊤, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.kink.specs use Ends, IsBoundary
+from native.List use get_elem?, take
+
+abbrev pub line-impl-Units-start {𝓁} : line-impl-Units-start-given {𝓁, _}
+line-impl-Units-start = record {
+  loop-j = λ now. now.j ≤ now.i;
+  loop-j-measure = λ now. now.j;
+}
+
+abbrev pub line-impl-Units-after {𝓁} : line-impl-Units-after-given {𝓁, _}
+line-impl-Units-after = record {
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.self.units - now.j;
+}
+
+abbrev pub line-impl-Units-before_spaces {𝓁} : line-impl-Units-before_spaces-given {𝓁, _}
+line-impl-Units-before_spaces = record {
+  loop-j = λ now. now.j ≤ now.end;
+  loop-j-measure = λ now. now.j;
+}
+
+abbrev pub line-impl-Units-number_before {𝓁} : line-impl-Units-number_before-given {𝓁, _}
+line-impl-Units-number_before = record {
+  loop-j = λ now. now.j ≤ now.end;
+  loop-j-measure = λ now. now.j;
+}
+
+abbrev pub line-breaks_before {𝓁} : line-breaks_before-given {𝓁, _}
+line-breaks_before = record {
+  loop-c = λ now. ⊤;
+  loop-i = λ now. (now.i ≤ length now.text.now) × (length now.out ≡ now.i)
+    × (now.i ≢ 0 → get_elem? now.out 0 ≡ Some None);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub cluster-after_cluster {𝓁} : cluster-after_cluster-given {𝓁, _}
+cluster-after_cluster = record {
+  cluster = λ now. Ends now.text.now now.chars × (0 < length now.text.now → length now.chars < length now.text.now);
+  cluster-measure = λ now. length now.chars;
+}
+
+abbrev pub cluster-last_cluster {𝓁} : cluster-last_cluster-given {𝓁, _}
+cluster-last_cluster = record {
+  cluster = λ now. IsBoundary now.text.now (length now.chars) × (take (length now.chars) now.text.now ≡ now.chars)
+    × (length now.chars < length now.text.now);
+  cluster-measure = λ now. length now.chars;
+}
+
+abbrev pub word-after_part {𝓁} : word-after_part-given {𝓁, _}
+word-after_part = record {
+  part = λ now. Ends now.text.now now.chars × (length now.chars < length now.text.now);
+  part-measure = λ now. length now.chars;
+}
