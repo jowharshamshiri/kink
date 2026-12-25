@@ -93,6 +93,7 @@ place inside a text, cut the text there, at an edge of a cluster.
 
 **`words`** gives the words and also what stands between them, so that the parts together are the text. A part is a word if it has a letter or a digit, as in `count_words`: `can't` and `3.50` are
 words, `$` and a run of spaces are not. To move by a word, go to the next part that is one. It goes forwards only: to go back, start from the line's beginning.
+The number that `count_words` gives means nothing for Thai, Lao, Khmer, Myanmar, Chinese or Japanese, where it counts letters and ideographs.
 
 **`line_breaks`** gives the places where a line may end (`Allowed`) or has to (`Required`), ascending. The spaces before a place belong to the line that ends there. `Required` comes after a line feed and its
 like, and at the end of the text. So a text that ends in a line feed and one that does not both end with one such entry, and an empty text has none.
@@ -101,7 +102,7 @@ like, and at the end of the text. So a text that ends in a line feed and one tha
 
 | | `LineRules::new()` | Else |
 |---|---|---|
-| `letters` | `Normal`: a line may end between ideographs, and not between letters | `BreakAll`: between any two letters, digits or ideographs. `KeepTogether`: between none of them, so that Korean, say, only breaks at spaces |
+| `letters` | `Normal`: a line may end between ideographs, and not between letters | `BreakAll`: between any two letters, digits or ideographs. Letters and digits are then taken as ideographs, so a line may also end between a letter and an opening bracket (`a` and `(b`), and after the point in a number (`1.` and `5`). `KeepTogether`: between none of them, so that Korean, say, only breaks at spaces |
 | `small_kana` | `false`: a small kana, or the mark for a long one, does not start a line | `true`: it may |
 | `southeast_asian` | `false`: no line ends between letters of Thai, Lao, Khmer, Myanmar and their like | `true`: one may, between any two clusters |
 | `objects` | `false`: U+FFFC, which stands for a picture or the like, may part from letters but not from punctuation | `true`: a line may end on both its sides, also beside punctuation, a space or a no-break space, but not before a line feed, nor beside a character that joins, such as U+2060 |
@@ -111,7 +112,8 @@ like, and at the end of the text. So a text that ends in a line feed and one tha
 ## What to know
 
 **Thai, Lao, Khmer and Myanmar** have no spaces between words, and finding the words takes a dictionary, which kink does not have. With `LineRules::new()` a long passage is one word that no line can hold.
-`southeast_asian(true)` keeps it on the page, but lines then often end inside a word. If you have a dictionary, add its places to the list. `words` finds no words there either.
+`southeast_asian(true)` keeps it on the page, but lines then often end inside a word. If you have a dictionary, add its places to the list.
+`words` finds no words there either: each letter, with most of its marks, is a part of its own, and `count_words` counts them all. The edge of such a part can be inside a cluster.
 
 **A line can end inside a cluster** by UAX #14 itself, in rare mixtures, such as a picture before a Thai vowel sign (U+1F4A1 U+0E33). A terminal would then draw half a character. With any rule other than `LineRules::new()` none does.
 To leave these places out and keep the rest:

@@ -24,7 +24,8 @@ pub enum Break {
 pub enum Letters {
     /// As UAX #14 has it: between ideographs, and not between letters.
     Normal,
-    /// Between any two of them.
+    /// Between any two of them. Letters and digits are taken as ideographs, so a line may also end between a letter and an opening
+    /// bracket, as in `a(b`, and after the point in a number, as in `1.5`.
     BreakAll,
     /// Not between any two of them, ideographs and syllables among them: only at spaces and punctuation.
     KeepTogether,
