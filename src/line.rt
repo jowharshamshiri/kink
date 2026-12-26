@@ -32,7 +32,7 @@ pub enum Letters {
 }
 
 /// What a caller may choose about the lines of a text, or of one character in it. `LineRules::new()` is UAX #14 as it stands. With
-/// any other rules no line may end inside a cluster.
+/// any other rules no line may end inside a cluster, but for one place: between a space and a mark or a joiner after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LineRules {
     letters: Letters,
@@ -126,7 +126,7 @@ const ODD_FLAG: u8 = 2;
 const KEEP: u8 = 4;
 /// `LineRules::objects`.
 const OBJECT: u8 = 8;
-/// It has a cluster in common with the character before, and one of the two has rules that are not `LineRules::new()`.
+/// It has a cluster in common with the character before, which is no space, and one of the two has rules that are not `LineRules::new()`.
 const INSIDE: u8 = 16;
 
 /// A character after LB1, LB9 and LB10.
@@ -219,7 +219,12 @@ impl Units {
             state = state | OBJECT;
         }
         let is_ruled = !rules.is_standard();
-        if !self.clusters.push(c) && (is_ruled || self.was_ruled) {
+        // After a space a mark or a joiner is in the space's cluster, but stands alone (LB10), and a line may end there (LB18).
+        let is_after_space = match before {
+            Some(base) => base.class == SP,
+            None => false,
+        };
+        if !self.clusters.push(c) && !is_after_space && (is_ruled || self.was_ruled) {
             state = state | INSIDE;
         }
         self.was_ruled = is_ruled;

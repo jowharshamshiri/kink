@@ -115,7 +115,8 @@ like, and at the end of the text. So a text that ends in a line feed and one tha
 `southeast_asian(true)` keeps it on the page, but lines then often end inside a word. If you have a dictionary, add its places to the list.
 `words` finds no words there either: each letter, with most of its marks, is a part of its own, and `count_words` counts them all. The edge of such a part can be inside a cluster.
 
-**A line can end inside a cluster** by UAX #14 itself, in rare mixtures, such as a picture before a Thai vowel sign (U+1F4A1 U+0E33). A terminal would then draw half a character. With any rule other than `LineRules::new()` none does.
+**A line can end inside a cluster** by UAX #14 itself, in rare mixtures, such as a picture before a Thai vowel sign (U+1F4A1 U+0E33). A terminal would then draw half a character. With any rule other than `LineRules::new()` none does,
+but for one place: between a space and a mark or a joiner after it, such as U+0301 or U+200D. To UAX #14 such a mark stands alone, and a line may end before it; only UAX #29 has it in one cluster with the space.
 To leave these places out and keep the rest:
 
 ```rattle
@@ -159,7 +160,7 @@ fn breaks_between_clusters(text: &str) -> Vec<(usize, Break)> {
 
 - every property of every one of the 1,112,064 values of a `char`, against Unicode's files
 - all 853 cases of GraphemeBreakTest.txt, forwards, backwards and by `ClusterBreaker`, all 1,944 of WordBreakTest.txt, and all 19,346 of LineBreakTest.txt
-- 200,000 random texts, on which all ways to ask have to agree, and no `LineRules` but the first may end a line inside a cluster
+- 200,000 random texts, on which all ways to ask have to agree, and no `LineRules` but the first may end a line inside a cluster, unless it is after a space
 - the time of 20 kinds of long text
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report

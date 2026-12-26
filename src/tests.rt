@@ -223,6 +223,23 @@ fn a_line_wraps_at_an_object() {
     assert!(ends(rules, "\u{fffc}\u{202a}÷)") && ends(rules, "漢)") && ends(rules, "\u{a0}\u{301}÷\u{fffc}") && ends(rules, "\u{fffc}\n¦a") && ends(rules, "\u{fffc}\r\n¦\u{fffc}÷ ÷\u{fffc}"));
 }
 
+// A mark or a joiner after a space is in the space's cluster, but by LB10 it stands alone, and LB18 lets a line end after spaces.
+#[test]
+#[partial]
+fn a_line_ends_after_a_space_whatever_the_rules() {
+    let new = LineRules::new();
+    let all = new.letters(Letters::BreakAll);
+    for rules in [new, new.small_kana(true), new.southeast_asian(true), new.objects(true), new.letters(Letters::KeepTogether)] {
+        assert!(ends(rules, "a ÷\u{200d}b") && ends(rules, "a ÷\u{301}b") && ends(rules, "a  ÷\u{301}\u{301}b"), "{rules:?}");
+        assert!(ends(rules, "a\u{200d}b ÷c") && ends(rules, "a\u{301}b"), "{rules:?}");
+    }
+    assert!(ends(all, "a ÷\u{200d}b") && ends(all, "a ÷\u{301}÷b") && ends(all, "a  ÷\u{301}\u{301}÷b"));
+    // After a letter the mark and the joiner keep their place.
+    assert!(ends(all, "a\u{200d}b") && ends(all, "a\u{301}÷b"));
+    let found = breaks_before(&[('a', new), (' ', new), ('\u{301}', all), ('b', new)]);
+    assert!(found == vec![None, None, Some(Break::Allowed), None]);
+}
+
 /// The README's first example.
 #[partial]
 fn shortened(text: &str, count: usize) -> &str {

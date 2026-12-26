@@ -278,7 +278,7 @@ fn random_texts(state: &mut State) {
             .southeast_asian(random.below(2) == 0).objects(random.below(2) == 0);
         let found = rules.breaks(&text);
         if rules != LineRules::new() {
-            state.check("no line ends inside a cluster", found.iter().all(|&(at, _)| at == text.len() || places.contains(&at)), || format!("{rules:?} {}", codes(&text)));
+            state.check("no line ends inside a cluster but after a space", found.iter().all(|&(at, _)| at == text.len() || places.contains(&at) || text[..at].ends_with(' ')), || format!("{rules:?} {}", codes(&text)));
         }
         let each: Vec<(char, LineRules)> = characters.iter().map(|&c| (c, rules)).collect();
         let mut by_character: Vec<(usize, Break)> = text.char_indices().zip(breaks_before(&each)).filter_map(|((at, _), b)| b.map(|b| (at, b))).collect();

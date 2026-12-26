@@ -299,6 +299,7 @@ mutant together-side a_caller_chooses_where_letters_part line.rt 'if self.has(i 
 mutant together-syllables a_caller_chooses_where_letters_part line.rt '&[NU, AL, HL, ID, H2, H3, JL, JV, JT]' '&[NU, AL, HL, ID]'
 mutant together-any a_caller_chooses_where_letters_part line.rt 'is_letter(self.units[i - 1].class) && is_letter(self.units[i].class)' 'is_letter(self.units[i].class)'
 mutant inside a_caller_chooses_where_letters_part line.rt 'if self.has(i, INSIDE) {' 'if false {'
+mutant inside-space a_line_ends_after_a_space_whatever_the_rules line.rt ' && !is_after_space && ' ' && '
 
 # A caller chooses for kana and southeast asia.
 mutant kana a_caller_chooses_for_kana_and_southeast_asia line.rt 'if rules.small_kana { ID } else { NS }' 'NS'
