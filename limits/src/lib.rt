@@ -4,7 +4,7 @@
 //! A crate that proves of itself that it does nothing but allocate (`specs/Allows.antt`), and calls all of kink. Its proof
 //! fails if kink does not say the same of its own functions.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 use kink::{Break, ClusterBreaker, Letters, LineRules, UNICODE_VERSION, breaks_before, clusters, line_breaks, words};

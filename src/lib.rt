@@ -7,7 +7,7 @@
 //! Every function ends, does not panic and stays in bounds, on any input. That the answers are Unicode's is tested on every case of
 //! its three test files, and not proved.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod cluster;

@@ -6,7 +6,7 @@ module(
 )
 
 # tools/bazel.sh says where the toolchain's Rattle is.
-bazel_dep(name = "rattle", version = "0.3.58")
+bazel_dep(name = "rattle", version = "0.27.376")
 
 bazel_dep(name = "can.kink", repo_name = "kink")
 local_path_override(

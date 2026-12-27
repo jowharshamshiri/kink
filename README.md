@@ -149,7 +149,7 @@ fn breaks_between_clusters(text: &str) -> Vec<(usize, Break)> {
 
 ## What is proved
 
-`rack build` checks these claims, with Rattle toolchain 0.3.58.
+`rack build` checks these claims, with Rattle toolchain 0.27.376.
 
 - **Total:** every function ends and does not panic, for every input. That does not cover running out of memory. The methods that Rattle's `Iterator` has of itself and does not promise to end, such as `count`, are not among them.
 - **In bounds:** every index, slice and sum.

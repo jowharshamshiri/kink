@@ -3,9 +3,9 @@
 
 module(name = "can.kink")
 
-bazel_dep(name = "rattle", version = "0.3.58")
+bazel_dep(name = "rattle", version = "0.27.376")
 local_path_override(
     module_name = "rattle",
     path = ".rack/toolchain/rattle",
 )
-# rack-generated sha256:58193ad0669575f4c6ad330e7768dc66962eb01e541eba2949b97986ba065768
+# rack-generated sha256:c4866d24875afc23c7df1e6f4ca49728b6549fd4c0660feabf744f69f5518ff5

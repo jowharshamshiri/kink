@@ -1,7 +1,7 @@
 # Conformance
 
 `run.sh` fetches the files below into `data/`, makes `src/tables.rt` from them, and fails if the one in the repository differs. Then it compares kink with
-the files, and fails if one answer is another. It needs an installed Rattle toolchain 0.3.58.
+the files, and fails if one answer is another. It needs an installed Rattle toolchain 0.27.376.
 
 `run.sh --table` writes `src/tables.rt` anew.
 
