@@ -7,7 +7,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.kink.crate.given use
-    cluster-after_cluster-given, cluster-last_cluster-given, word-after_part-given,
+    cluster-after_cluster-given, cluster-last_cluster-given, sentence-after_sentence-given, word-after_part-given,
     line-breaks_before-given, line-impl-Units-after-given, line-impl-Units-before_spaces-given,
     line-impl-Units-number_before-given, line-impl-Units-start-given
 from RattleGenerated.Prelude use None, Some, length, ⊤, ◌-◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
@@ -61,6 +61,12 @@ cluster-last_cluster = record {
 
 abbrev pub word-after_part {𝓁} : word-after_part-given {𝓁, _}
 word-after_part = record {
+  part = λ now. Ends now.text.now now.chars × (length now.chars < length now.text.now);
+  part-measure = λ now. length now.chars;
+}
+
+abbrev pub sentence-after_sentence {𝓁} : sentence-after_sentence-given {𝓁, _}
+sentence-after_sentence = record {
   part = λ now. Ends now.text.now now.chars × (length now.chars < length now.text.now);
   part-measure = λ now. length now.chars;
 }

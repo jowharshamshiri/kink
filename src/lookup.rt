@@ -37,6 +37,11 @@ impl Record {
         tables::RECORD_WORD.get(self.0).copied().unwrap_or(0)
     }
 
+    /// Its Sentence_Break.
+    pub fn sentence(self) -> u8 {
+        tables::RECORD_SENTENCE.get(self.0).copied().unwrap_or(0)
+    }
+
     /// Its Line_Break, after LB1 but for CJ.
     pub fn line(self) -> u8 {
         tables::RECORD_LINE.get(self.0).copied().unwrap_or(tables::line::AL)

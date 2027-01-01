@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Compares kink with the files of the Unicode Character Database that fetch.sh puts in the folder named by the argument: its tables
-//! for every character, and every case of GraphemeBreakTest.txt, WordBreakTest.txt and LineBreakTest.txt. Then it compares kink with itself
+//! for every character, and every case of GraphemeBreakTest.txt, WordBreakTest.txt, SentenceBreakTest.txt and LineBreakTest.txt. Then it compares kink with itself
 //! on random texts, and times it on texts that make a rule look far. It shares no code with table/, which made the tables.
 //!
 //! `tables.rt` and `lookup.rt` here are links to those of src/, since a user of kink does not see them.
@@ -88,6 +88,14 @@ fn word_name(number: u8) -> &'static str {
         .iter().find(|n| n.0 == number).expect("a class of words").1
 }
 
+fn sentence_name(number: u8) -> &'static str {
+    use tables::sentence::*;
+    [(OTHER, "Other"), (CR, "CR"), (LF, "LF"), (SEP, "Sep"), (EXTEND, "Extend"), (FORMAT, "Format"), (SP, "Sp"), (LOWER, "Lower"),
+        (UPPER, "Upper"), (O_LETTER, "OLetter"), (NUMERIC, "Numeric"), (A_TERM, "ATerm"), (S_CONTINUE, "SContinue"), (S_TERM, "STerm"),
+        (CLOSE, "Close")]
+        .iter().find(|n| n.0 == number).expect("a class of sentences").1
+}
+
 fn line_name(number: u8) -> &'static str {
     use tables::line::*;
     [(BK, "BK"), (CR, "CR"), (LF, "LF"), (NL, "NL"), (SP, "SP"), (ZW, "ZW"), (ZWJ, "ZWJ"), (CM, "CM"), (WJ, "WJ"), (GL, "GL"), (OP, "OP"), (CL, "CL"),
@@ -100,9 +108,9 @@ fn line_name(number: u8) -> &'static str {
 /// Every property of every character.
 fn properties(state: &mut State) {
     let mut lists: Vec<Vec<&str>> = Vec::new();
-    let files: [(&str, Option<&str>, &str); 6] = [("GraphemeBreakProperty.txt", None, "Other"), ("DerivedCoreProperties.txt", Some("InCB"), "None"),
+    let files: [(&str, Option<&str>, &str); 7] = [("GraphemeBreakProperty.txt", None, "Other"), ("DerivedCoreProperties.txt", Some("InCB"), "None"),
         ("emoji-data.txt", Some("Extended_Pictographic"), ""), ("WordBreakProperty.txt", None, "Other"), ("LineBreak.txt", None, "XX"),
-        ("EastAsianWidth.txt", None, "N")];
+        ("EastAsianWidth.txt", None, "N"), ("SentenceBreakProperty.txt", None, "Other")];
     let read: Vec<Vec<(u32, u32, Vec<String>)>> = files.iter().map(|f| state.listed(f.0)).collect();
     for (rows, (_, key, default)) in read.iter().zip(files) {
         let mut values = vec![default; 0x110000];
@@ -137,6 +145,7 @@ fn properties(state: &mut State) {
         state.check("Indic_Conjunct_Break", conjunct_name(record.conjunct()) == lists[1][code], name);
         state.check("Extended_Pictographic", record.is_picture() == (lists[2][code] != ""), name);
         state.check("Word_Break", word_name(record.word()) == lists[3][code], name);
+        state.check("Sentence_Break", sentence_name(record.sentence()) == lists[6][code], name);
         let class = match lists[4][code] {
             "AI" | "SG" | "XX" => "AL",
             "SA" => if is_mark { "CM" } else { "AL" },
@@ -209,6 +218,10 @@ fn test_files(state: &mut State) {
         places.pop();
         state.check("words", starts(words(&text)) == places && is_whole(&text, words(&text)), || codes(&text));
     }
+    for (text, mut places) in cases(state, "SentenceBreakTest.txt", 512) {
+        places.pop();
+        state.check("sentences", starts(sentences(&text)) == places && is_whole(&text, sentences(&text)), || codes(&text));
+    }
     for (text, places) in cases(state, "LineBreakTest.txt", 19346) {
         let found = line_breaks(&text);
         state.check("lines", found.iter().map(|b| b.0).collect::<Vec<_>>() == places, || codes(&text));
@@ -219,6 +232,59 @@ fn test_files(state: &mut State) {
         });
         state.check("required line breaks", is_right, || codes(&text));
     }
+}
+
+/// Where sentences start, by each rule of UAX #29 as it is written, read at each place of its own, whatever that costs.
+fn sentences_by_rules(text: &str) -> Vec<usize> {
+    use tables::sentence::*;
+    let class = |c: char| Record::of(c).sentence();
+    let is_end = |class: u8| [SEP, CR, LF].contains(&class);
+    let is_term = |class: u8| [A_TERM, S_TERM].contains(&class);
+    let characters: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = vec![0];
+    for i in 1..characters.len() {
+        let (raw, next) = (class(characters[i - 1].1), class(characters[i].1));
+        // SB3, SB4, SB5.
+        if raw == CR && next == LF {
+            continue;
+        }
+        if is_end(raw) {
+            out.push(characters[i].0);
+            continue;
+        }
+        if [EXTEND, FORMAT].contains(&next) {
+            continue;
+        }
+        // What counts before this place, back to the end of a paragraph, and after it.
+        let mut before: Vec<u8> = Vec::new();
+        for (j, &(_, c)) in characters[..i].iter().enumerate().rev() {
+            let class = class(c);
+            if is_end(class) {
+                break;
+            }
+            // A mark at the start of a paragraph stands for itself.
+            if ![EXTEND, FORMAT].contains(&class) || j == 0 {
+                before.push(class);
+            }
+        }
+        let after: Vec<u8> = characters[i..].iter().map(|c| class(c.1)).filter(|class| ![EXTEND, FORMAT].contains(class)).collect();
+        // `Close* Sp*` backwards, from the nearest on.
+        let spaces = before.iter().take_while(|class| **class == SP).count();
+        let closes = before[spaces..].iter().take_while(|class| **class == CLOSE).count();
+        let Some(&term) = before.get(spaces + closes).filter(|class| is_term(**class)) else { continue };
+        let is_stop = term == A_TERM;
+        let is_cased = before.get(spaces + closes + 1).is_some_and(|class| [UPPER, LOWER].contains(class));
+        let sb6 = is_stop && spaces + closes == 0 && next == NUMERIC;
+        let sb7 = is_stop && spaces + closes == 0 && is_cased && next == UPPER;
+        let sb8 = is_stop && after.iter().find(|class| [O_LETTER, UPPER, LOWER].contains(*class) || is_end(**class) || is_term(**class)) == Some(&LOWER);
+        let sb8a = next == S_CONTINUE || is_term(next);
+        let sb9 = spaces == 0 && (next == CLOSE || next == SP || is_end(next));
+        let sb10 = next == SP || is_end(next);
+        if !(sb6 || sb7 || sb8 || sb8a || sb9 || sb10) {
+            out.push(characters[i].0);
+        }
+    }
+    out
 }
 
 /// Numbers that look random, the same in each run.
@@ -235,14 +301,14 @@ impl Random {
 
 /// What holds of every text, on random ones of characters that differ in some property.
 fn random_texts(state: &mut State) {
-    let mut kinds: BTreeMap<(u8, u8, bool, u8, u8, u8), char> = BTreeMap::new();
+    let mut kinds: BTreeMap<(u8, u8, bool, u8, u8, u8, u8), char> = BTreeMap::new();
     for c in '\0'..=char::MAX {
         let r = Record::of(c);
-        kinds.entry((r.cluster(), r.conjunct(), r.is_picture(), r.word(), r.line(), r.flags())).or_insert(c);
+        kinds.entry((r.cluster(), r.conjunct(), r.is_picture(), r.word(), r.sentence(), r.line(), r.flags())).or_insert(c);
     }
     let all: Vec<char> = kinds.values().copied().collect();
     // Of these the rules look back or ahead over many.
-    let often = ['\u{1f1e6}', '\u{301}', '\u{200d}', '\u{1f468}', '\u{915}', '\u{94d}', '\u{5d0}', '\'', '"', 'a', '1', ',', ' ', '«', '»', '\u{e01}', '\u{e33}', '\u{fffc}', '漢', '(', 'ゃ'];
+    let often = ['\u{1f1e6}', '\u{301}', '\u{200d}', '\u{1f468}', '\u{915}', '\u{94d}', '\u{5d0}', '\'', '"', 'a', '1', ',', ' ', '«', '»', '\u{e01}', '\u{e33}', '\u{fffc}', '漢', '(', 'ゃ', '.', '!', 'A', ')'];
     let mut random = Random(88172645463325252);
     let letters = [Letters::Normal, Letters::BreakAll, Letters::KeepTogether];
     for _ in 0..200_000 {
@@ -274,6 +340,12 @@ fn random_texts(state: &mut State) {
         let is_same = starts(words(&text[edge..])).iter().map(|at| at + edge).eq(of_words.iter().copied().filter(|&at| at >= edge));
         state.check("from an edge, words are the same", is_same, || format!("{} at {edge}", codes(&text)));
 
+        let of_sentences = starts(sentences(&text));
+        let edge = of_sentences[random.below(of_sentences.len())];
+        let is_same = starts(sentences(&text[edge..])).iter().map(|at| at + edge).eq(of_sentences.iter().copied().filter(|&at| at >= edge));
+        state.check("from an edge, sentences are the same", is_same, || format!("{} at {edge}", codes(&text)));
+        state.check("by another way, sentences are the same", of_sentences == sentences_by_rules(&text), || codes(&text));
+
         let rules = LineRules::new().letters(letters[random.below(3)]).small_kana(random.below(2) == 0)
             .southeast_asian(random.below(2) == 0).objects(random.below(2) == 0);
         let found = rules.breaks(&text);
@@ -288,11 +360,13 @@ fn random_texts(state: &mut State) {
 }
 
 /// Texts whose rules look far, as what comes first and what is then repeated.
-const HARD: [(&str, &str, &str); 20] = [("letters", "", "a"), ("words", "", "ab "), ("flags", "", "\u{1f1e6}"), ("flags with marks", "", "\u{1f1e6}\u{301}"),
+const HARD: [(&str, &str, &str); 25] = [("letters", "", "a"), ("words", "", "ab "), ("flags", "", "\u{1f1e6}"), ("flags with marks", "", "\u{1f1e6}\u{301}"),
     ("flags, joiners", "", "\u{1f1e6}\u{200d}"), ("marks", "a", "\u{301}"), ("marks of conjuncts", "\u{915}", "\u{94d}\u{93c}"), ("conjuncts", "", "\u{915}\u{94d}"),
     ("family", "", "\u{1f468}\u{200d}"), ("joiners and marks", "\u{1f468}", "\u{301}\u{200d}"), ("spaces", "a", " "), ("spaces and marks", "a", " \u{301}"),
     ("quotation marks", "", "«  "), ("slashes", "1", "/"), ("slashes, percent", "1", "/%"), ("syllables", "\u{1b05}", "\u{1b44}\u{1b05}"), ("jamo", "", "\u{1100}"),
-    ("apostrophes", "", "a'"), ("apostrophes and marks", "a", "'\u{301}"), ("line feeds", "", "\n")];
+    ("apostrophes", "", "a'"), ("apostrophes and marks", "a", "'\u{301}"), ("line feeds", "", "\n"),
+    ("full stops", "", "."), ("full stops, digits", "", ". 1 "), ("digits after a stop", ". ", "1 "), ("brackets after a stop", ".", ")"),
+    ("initials", "", "A. ")];
 
 /// The least of three times, in nanoseconds.
 fn time(what: impl Fn() -> usize) -> u128 {
@@ -304,11 +378,11 @@ fn time(what: impl Fn() -> usize) -> u128 {
 }
 
 fn times(state: &mut State) {
-    println!("{:24}{:>12}{:>12}{:>12}{:>12}   milliseconds for 200,000 characters", "", "clusters", "backwards", "words", "lines");
+    println!("{:24}{:>12}{:>12}{:>12}{:>12}{:>12}   milliseconds for 200,000 characters", "", "clusters", "backwards", "words", "sentences", "lines");
     for (name, before, unit) in HARD {
         let text = |count: usize| -> String { before.to_string() + &unit.repeat(count / unit.chars().count()) };
         let (short, long) = (text(20_000), text(200_000));
-        let ways: [fn(&str) -> usize; 4] = [|t| clusters(t).count(), |t| clusters(t).rev().count(), |t| words(t).count(), |t| line_breaks(t).len()];
+        let ways: [fn(&str) -> usize; 5] = [|t| clusters(t).count(), |t| clusters(t).rev().count(), |t| words(t).count(), |t| sentences(t).count(), |t| line_breaks(t).len()];
         print!("{name:24}");
         for way in ways {
             let (of_short, of_long) = (time(|| way(&short)), time(|| way(&long)));

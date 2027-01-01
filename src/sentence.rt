@@ -1,0 +1,178 @@
+// Copyright 2027 The kink contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Sentences: rules SB3 to SB998 of UAX #29.
+
+use crate::cluster::cut;
+use crate::lookup::Record;
+use crate::tables::sentence::*;
+
+/// The sentences of a text, each with the byte where it starts.
+#[derive(Clone, Copy, Debug)]
+pub struct Sentences<'a> {
+    left: &'a str,
+    /// Where `left` starts in the text.
+    at: usize,
+}
+
+/// The sentences of `text`. The spaces after a sentence, and the line feed, belong to it.
+pub fn sentences<'a>(text: &'a str) -> Sentences<'a>
+    ensures ends { length result.left.now < specs.endless }
+{
+    Sentences { left: text, at: 0 }
+}
+
+fn is_paragraph_end(class: u8) -> bool {
+    class == SEP || class == CR || class == LF
+}
+
+fn is_terminator(class: u8) -> bool {
+    class == A_TERM || class == S_TERM
+}
+
+/// Whether SB5 passes over it.
+fn is_ignored(class: u8) -> bool {
+    class == EXTEND || class == FORMAT
+}
+
+/// Whether what begins with `class`, and goes on with `left`, comes to a small letter before any other letter, terminator or end of a
+/// paragraph (SB8).
+fn is_small_ahead(class: u8, left: &str) -> bool {
+    if class == LOWER {
+        return true;
+    }
+    if is_stop(class) {
+        return false;
+    }
+    for c in left.chars() {
+        let class = Record::of(c).sentence();
+        if class == LOWER {
+            return true;
+        }
+        if is_stop(class) {
+            return false;
+        }
+    }
+    false
+}
+
+fn is_stop(class: u8) -> bool {
+    class == O_LETTER || class == UPPER || is_paragraph_end(class) || is_terminator(class)
+}
+
+/// What a sentence has after its last terminator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Since {
+    /// There is no terminator, or something after it that goes on with the sentence.
+    Nowhere,
+    /// The terminator itself.
+    Terminator,
+    /// Closing punctuation.
+    Close,
+    /// Spaces, after closing punctuation or not.
+    Space,
+}
+
+/// The end of a sentence as far as it has been read.
+#[derive(Clone, Copy)]
+struct End {
+    since: Since,
+    /// Whether the terminator is a full stop or its like, after which a sentence can go on.
+    is_stop: bool,
+    /// Whether a capital or small letter stands right before the terminator.
+    is_after_letter: bool,
+    /// The class of the last character that SB5 does not pass over.
+    before: u8,
+}
+
+impl End {
+    fn new(first: u8) -> End {
+        End { since: Since::Nowhere, is_stop: false, is_after_letter: false, before: OTHER }.then(first)
+    }
+
+    /// The end once `class` is part of the sentence.
+    fn then(self, class: u8) -> End {
+        let is_open = self.since == Since::Terminator || self.since == Since::Close;
+        let since = if is_terminator(class) {
+            Since::Terminator
+        } else if class == CLOSE && is_open {
+            Since::Close
+        } else if class == SP && self.since != Since::Nowhere {
+            Since::Space
+        } else {
+            Since::Nowhere
+        };
+        let is_new = since == Since::Terminator;
+        End {
+            since,
+            is_stop: if is_new { class == A_TERM } else { self.is_stop },
+            is_after_letter: if is_new { self.before == UPPER || self.before == LOWER } else { self.is_after_letter },
+            before: class,
+        }
+    }
+
+    /// Whether the sentence goes on with `class`, which `left` follows: SB6 to SB998.
+    fn goes_on(self, class: u8, left: &str) -> bool {
+        // SB998.
+        if self.since == Since::Nowhere {
+            return true;
+        }
+        // SB6, SB7.
+        if self.is_stop && self.since == Since::Terminator && (class == NUMERIC || self.is_after_letter && class == UPPER) {
+            return true;
+        }
+        // SB8a, SB9, SB10.
+        if class == S_CONTINUE || is_terminator(class) || class == SP || is_paragraph_end(class) || class == CLOSE && self.since != Since::Space {
+            return true;
+        }
+        // SB8, or else SB11.
+        self.is_stop && is_small_ahead(class, left)
+    }
+}
+
+impl<'a> Iterator for Sentences<'a> {
+    type Item = (usize, &'a str);
+
+    ghost next_gives = { specs.Lifted specs.Gives_sentence };
+    ghost remaining = { specs.sentences_left };
+
+    fn next(&mut self) -> Option<(usize, &'a str)> {
+        if self.left.len() == 0 {
+            return None;
+        }
+        let (part, rest) = cut(self.left, after_sentence(self.left));
+        let at = self.at;
+        self.at = at.saturating_add(part.len());
+        self.left = rest;
+        Some((at, part))
+    }
+}
+
+/// What follows the first sentence of `text`.
+fn after_sentence<'a>(text: &'a str) -> &'a str
+    ensures ends { specs.Ends text.now result.now }
+    ensures shorter { 0 < length text.now → length result.now < length text.now }
+{
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else { return text };
+    let mut end = End::new(Record::of(first).sentence());
+    'part: loop {
+        let rest = chars.as_str();
+        let Some(c) = chars.next() else { return rest };
+        let class = Record::of(c).sentence();
+        // SB3, SB4. Nothing was passed over after the end of a paragraph, since there the sentence ends.
+        if end.before == CR && class == LF {
+            return chars.as_str();
+        }
+        if is_paragraph_end(end.before) {
+            return rest;
+        }
+        // SB5.
+        if !is_ignored(class) {
+            if !end.goes_on(class, chars.as_str()) {
+                return rest;
+            }
+            end = end.then(class);
+        }
+    }
+}

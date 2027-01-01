@@ -177,7 +177,7 @@ fn numbered<T: Clone + Ord>(values: &[T]) -> (Vec<usize>, Vec<T>) {
     (places, kept)
 }
 
-/// Grapheme_Cluster_Break, Indic_Conjunct_Break, Word_Break and Line_Break: the names in the files, and in src/tables.rt.
+/// Grapheme_Cluster_Break, Indic_Conjunct_Break, Word_Break, Sentence_Break and Line_Break: the names in the files, and in src/tables.rt.
 const CLUSTER: [(&str, &str); 14] = [("Other", "OTHER"), ("CR", "CR"), ("LF", "LF"), ("Control", "CONTROL"), ("Extend", "EXTEND"), ("ZWJ", "ZWJ"),
     ("Regional_Indicator", "FLAG"), ("Prepend", "PREPEND"), ("SpacingMark", "SPACING_MARK"), ("L", "L"), ("V", "V"), ("T", "T"), ("LV", "LV"),
     ("LVT", "LVT")];
@@ -186,6 +186,9 @@ const WORD: [(&str, &str); 19] = [("Other", "OTHER"), ("CR", "CR"), ("LF", "LF")
     ("Format", "FORMAT"), ("Regional_Indicator", "FLAG"), ("Katakana", "KATAKANA"), ("Hebrew_Letter", "HEBREW_LETTER"), ("ALetter", "LETTER"),
     ("Single_Quote", "SINGLE_QUOTE"), ("Double_Quote", "DOUBLE_QUOTE"), ("MidNumLet", "MID_NUM_LET"), ("MidLetter", "MID_LETTER"),
     ("MidNum", "MID_NUM"), ("Numeric", "NUMERIC"), ("ExtendNumLet", "EXTEND_NUM_LET"), ("WSegSpace", "SPACE")];
+const SENTENCE: [(&str, &str); 15] = [("Other", "OTHER"), ("CR", "CR"), ("LF", "LF"), ("Sep", "SEP"), ("Extend", "EXTEND"), ("Format", "FORMAT"),
+    ("Sp", "SP"), ("Lower", "LOWER"), ("Upper", "UPPER"), ("OLetter", "O_LETTER"), ("Numeric", "NUMERIC"), ("ATerm", "A_TERM"),
+    ("SContinue", "S_CONTINUE"), ("STerm", "S_TERM"), ("Close", "CLOSE")];
 /// Those that LB1 resolves whatever the text are not among them: AI, SG, XX and SA.
 const LINE: [&str; 45] = ["BK", "CR", "LF", "NL", "SP", "ZW", "ZWJ", "CM", "WJ", "GL", "OP", "CL", "CP", "QU", "EX", "SY", "IS", "NU", "PR",
     "PO", "AL", "HL", "ID", "IN", "HY", "HH", "BA", "BB", "B2", "NS", "CB", "EB", "EM", "RI", "JL", "JV", "JT", "H2", "H3", "CJ", "AK", "AP", "AS",
@@ -207,7 +210,7 @@ fn main() {
     let arguments: Vec<String> = std::env::args().collect();
     assert!(arguments.len() == 3, "usage: table DATA OUT");
     let data = Data { folder: arguments[1].clone() };
-    for file in ["DerivedCoreProperties", "EastAsianWidth", "LineBreak", "GraphemeBreakProperty", "WordBreakProperty"] {
+    for file in ["DerivedCoreProperties", "EastAsianWidth", "LineBreak", "GraphemeBreakProperty", "WordBreakProperty", "SentenceBreakProperty"] {
         let version = format!("# {file}-18.0.0.txt");
         assert!(data.whole(&format!("{file}.txt")).lines().next() == Some(version.as_str()), "{file} is of another version");
     }
@@ -217,9 +220,11 @@ fn main() {
     let seconds = |names: &[(&'static str, &'static str)]| names.iter().map(|n| n.1).collect::<Vec<_>>();
     data.has_default("GraphemeBreakProperty.txt", "Other");
     data.has_default("WordBreakProperty.txt", "Other");
+    data.has_default("SentenceBreakProperty.txt", "Other");
     let cluster = data.valued("GraphemeBreakProperty.txt", None, 1, "Other", &firsts(&CLUSTER));
     let conjunct = data.valued("DerivedCoreProperties.txt", Some("InCB"), 2, "None", &firsts(&CONJUNCT));
     let word = data.valued("WordBreakProperty.txt", None, 1, "Other", &firsts(&WORD));
+    let sentence = data.valued("SentenceBreakProperty.txt", None, 1, "Other", &firsts(&SENTENCE));
     let picture = data.valued("emoji-data.txt", Some("Extended_Pictographic"), 1, "", &["", "Extended_Pictographic"]);
     let widths = ["N", "A", "H", "Na", "F", "W"];
     let width = data.valued("EastAsianWidth.txt", None, 1, "N", &widths);
@@ -242,7 +247,7 @@ fn main() {
             picture[c] == 1 && category[c] == "Cn", is_southeast_asian && !is_mark, c == 0x25cc, c == 0xa0];
         flags[c] = held.iter().enumerate().map(|(i, &is)| (is as usize) << i).sum();
     }
-    let records: Vec<[usize; 6]> = (0..CODES).map(|c| [cluster[c], conjunct[c], picture[c], word[c], line[c], flags[c]]).collect();
+    let records: Vec<[usize; 7]> = (0..CODES).map(|c| [cluster[c], conjunct[c], picture[c], word[c], sentence[c], line[c], flags[c]]).collect();
     let (record, records) = numbered(&records);
 
     let mut out = Out { text: String::from("// Copyright 2026 The kink contributors\n// SPDX-License-Identifier: Apache-2.0 AND Unicode-3.0\n\n\
@@ -252,6 +257,7 @@ fn main() {
     module(&mut out, "cluster", "Grapheme_Cluster_Break.", &seconds(&CLUSTER));
     module(&mut out, "conjunct", "Indic_Conjunct_Break.", &seconds(&CONJUNCT));
     module(&mut out, "word", "Word_Break.", &seconds(&WORD));
+    module(&mut out, "sentence", "Sentence_Break.", &seconds(&SENTENCE));
     module(&mut out, "line", "Line_Break, after LB1 but for CJ.", &LINE);
     writeln!(out.text, "\n/// The bits of `RECORD_FLAGS`.").unwrap();
     for (i, (name, about)) in FLAGS.iter().enumerate() {
@@ -259,8 +265,8 @@ fn main() {
     }
     out.levels("Each character's record, by its page.", "RECORD", "u8", &record);
     for (field, name, about) in [(0, "CLUSTER", "The Grapheme_Cluster_Break"), (1, "CONJUNCT", "The Indic_Conjunct_Break"),
-        (2, "PICTURE", "Whether it is Extended_Pictographic, 1 or 0,"), (3, "WORD", "The Word_Break"), (4, "LINE", "The Line_Break"),
-        (5, "FLAGS", "The other properties")]
+        (2, "PICTURE", "Whether it is Extended_Pictographic, 1 or 0,"), (3, "WORD", "The Word_Break"),
+        (4, "SENTENCE", "The Sentence_Break"), (5, "LINE", "The Line_Break"), (6, "FLAGS", "The other properties")]
     {
         out.integers(&format!("{about} of each record."), &format!("RECORD_{name}"), "u8", &records.iter().map(|r| r[field]).collect::<Vec<_>>());
     }

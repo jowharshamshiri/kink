@@ -8,10 +8,11 @@ rattle_library(
     deps = [
         "@rattle//library/std",
     ],
+    const_eval = True,
 )
 
 rattle_test(
     name = "kink_test",
     crate = ":kink",
 )
-# rack-generated sha256:c1c1136e4a93e5cdcbba9466f66a7f3de15b21fb2c00a914d40cee98282e86b6
+# rack-generated sha256:5f30753fa16f81ea7abe54645b4662b739cee808a35981100a5e4b3ba39564f4

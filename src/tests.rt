@@ -51,6 +51,14 @@ fn has_words(marked: &str) -> bool {
     words(&text).map(|p| p.0).collect::<Vec<usize>>() == expected
 }
 
+#[partial]
+fn has_sentences(marked: &str) -> bool {
+    let (text, places) = unmarked(marked);
+    let mut expected = vec![0];
+    expected.extend(places.iter().map(|p| p.0));
+    sentences(&text).map(|p| p.0).collect::<Vec<usize>>() == expected
+}
+
 /// Whether the lines may end where the marks are, and have to at the end.
 #[partial]
 fn ends(rules: LineRules, marked: &str) -> bool {
@@ -116,6 +124,40 @@ fn words_follow_the_rules() {
     assert!(has_words("カタ÷a") && has_words("a_b_1_カ_") && has_words("_÷ ") && has_words("漢÷漢"));
     // WB15, WB16.
     assert!(has_words("🇦🇧÷🇨🇩÷🇪") && has_words("a÷🇦\u{301}🇧÷🇨") && words("").next() == None);
+}
+
+#[test]
+#[partial]
+fn sentences_follow_the_rules() {
+    assert!(sentences("").next() == None && has_sentences("a") && has_sentences("Is it? ÷Yes! ÷It is. ÷好。÷好"));
+    // SB3, SB4: a paragraph ends at once, and a mark after it is no part of it.
+    assert!(has_sentences("a\r\n÷b\n÷\r÷\u{2029}÷\u{301}c\u{85}÷d"));
+    // SB5: marks and formats count for nothing.
+    assert!(has_sentences("a.\u{301}5 a.\u{ad} \u{301}÷B") && has_sentences("A\u{301}.\u{301}B"));
+    // SB6, SB7: a number, and initials.
+    assert!(has_sentences("3.5 .5 U.S.A") && has_sentences("5.÷A 5.) ÷5 U.) ÷S! ÷5") && has_sentences("א.÷A") && has_sentences("?÷5"));
+    // SB8: a small letter goes on, whatever else stands before it but a letter, a terminator or the end of a paragraph.
+    assert!(has_sentences("etc.) 5 (and so on. ÷5 (And") && has_sentences("etc. ÷5 א a. ÷5? ÷a. ÷5\n÷a. ÷5 A a") && has_sentences("etc? ÷and"));
+    assert!(has_sentences("a. \u{301}5\u{301}b") && has_sentences("a. ÷5 5"));
+    // SB8a: a comma, or another terminator.
+    assert!(has_sentences("a., B! , C?! ?÷D") && has_sentences("a. .÷B"));
+    // SB9 to SB11: closing marks, spaces and one end of a paragraph belong to the sentence, and after a space a mark to the next.
+    assert!(has_sentences("a!) \n÷B") && has_sentences("a.\") ÷(B!÷好") && has_sentences("a!\n÷\n÷b") && has_sentences("a! ÷)b"));
+    // SB998, and what a mark between does to a terminator.
+    assert!(has_sentences("a, B 5 ) c") && has_sentences("a.5 B"));
+}
+
+#[test]
+#[partial]
+fn the_example_of_a_first_sentence_is_right() {
+    assert!(summary("It rains. We stay in.") == "It rains." && summary("It rains") == "It rains" && summary("") == "");
+    // No rule knows an abbreviation.
+    assert!(has_sentences("Mr. ÷Smith has approx. 5 of them."));
+}
+
+#[partial]
+fn summary(text: &str) -> &str {
+    sentences(text).next().map_or("", |(_, sentence)| sentence.trim_end())
 }
 
 #[test]

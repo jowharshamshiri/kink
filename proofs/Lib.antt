@@ -6,7 +6,8 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.kink.crate.needs use
-    cluster-after_cluster-cluster-preserved-goal, cluster-last_cluster-cluster-init-goal, word-after_part-part-preserved-goal,
+    cluster-after_cluster-cluster-preserved-goal, cluster-last_cluster-cluster-init-goal,
+    sentence-after_sentence-part-preserved-goal, sentence-after_sentence-returns-then-class-eq2-clause-ends-goal, word-after_part-part-preserved-goal,
     word-after_part-returns-then-class-eq2-clause-ends-goal
 from Rattle.kink.crate.proofs.Cutting use before_end, last_leaves, last_of_text, next_leaves
 from Rattle.kink.specs use Ends, IsBoundary
@@ -34,5 +35,14 @@ word-after_part-part-preserved known =
 
 pub word-after_part-returns-then-class-eq2-clause-ends {𝓁} : word-after_part-returns-then-class-eq2-clause-ends-goal {𝓁}
 word-after_part-returns-then-class-eq2-clause-ends known =
+  subst (Ends _) (sym known.as_str.ensures.value)
+    (next_leaves _ _ _ _ _ known.part.invariant.0 known.next-c.ensures.value.lower known.in-Some-next.is)
+
+pub sentence-after_sentence-part-preserved {𝓁} : sentence-after_sentence-part-preserved-goal {𝓁}
+sentence-after_sentence-part-preserved known =
+  (next_leaves _ _ _ _ _ known.part.invariant.0 known.next-c.ensures.value.lower known.in-Some-next.is, grind auto)
+
+pub sentence-after_sentence-returns-then-class-eq2-clause-ends {𝓁} : sentence-after_sentence-returns-then-class-eq2-clause-ends-goal {𝓁}
+sentence-after_sentence-returns-then-class-eq2-clause-ends known =
   subst (Ends _) (sym known.as_str.ensures.value)
     (next_leaves _ _ _ _ _ known.part.invariant.0 known.next-c.ensures.value.lower known.in-Some-next.is)

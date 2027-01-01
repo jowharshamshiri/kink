@@ -1,10 +1,10 @@
 # kink
 
-Where text may be cut, for Rattle programs: into the characters that a reader sees (extended grapheme clusters), into words, and into lines. By Unicode's UAX #29 and
+Where text may be cut, for Rattle programs: into the characters that a reader sees (extended grapheme clusters), into words, into sentences, and into lines. By Unicode's UAX #29 and
 UAX #14, at Unicode 18.0.0.
 
 ```rattle
-use kink::{Break, clusters, line_breaks, words};
+use kink::{Break, clusters, line_breaks, sentences, words};
 
 /// The first `count` characters of a text, as a reader counts them.
 fn shortened(text: &str, count: usize) -> &str {
@@ -46,6 +46,11 @@ fn line_of(text: &str, from: usize, to: usize) -> &str {
 fn count_words(text: &str) -> usize {
     words(text).filter(|(_, part)| part.chars().any(char::is_alphanumeric)).count()
 }
+
+/// The first sentence of a text.
+fn summary(text: &str) -> &str {
+    sentences(text).next().map_or("", |(_, sentence)| sentence.trim_end())
+}
 ```
 
 `width` is yours: kink knows no widths. The number of clusters is one for text in which each takes one column.
@@ -57,6 +62,7 @@ pub const UNICODE_VERSION: (u8, u8, u8);                               // (18, 0
 
 pub fn clusters(text: &str) -> Clusters;                               // Iterator and DoubleEndedIterator of (usize, &str)
 pub fn words(text: &str) -> Words;                                     // Iterator of (usize, &str)
+pub fn sentences(text: &str) -> Sentences;                             // Iterator of (usize, &str)
 pub fn line_breaks(text: &str) -> Vec<(usize, Break)>;                 // with LineRules::new()
 
 pub struct ClusterBreaker;
@@ -94,6 +100,9 @@ place inside a text, cut the text there, at an edge of a cluster.
 **`words`** gives the words and also what stands between them, so that the parts together are the text. A part is a word if it has a letter or a digit, as in `count_words`: `can't` and `3.50` are
 words, `$` and a run of spaces are not. To move by a word, go to the next part that is one. It goes forwards only: to go back, start from the line's beginning.
 The number that `count_words` gives means nothing for Thai, Lao, Khmer, Myanmar, Chinese or Japanese, where it counts letters and ideographs.
+
+**`sentences`** gives the sentences, which together are the text: the spaces after one, and the line feed, belong to it. A sentence ends after `.`, `!`, `?` and their like in any script, and at the end of a paragraph.
+After a full stop it goes on if a small letter comes next, as in `etc. and`. No rule knows an abbreviation, so `Mr. Smith` is two. It goes forwards only.
 
 **`line_breaks`** gives the places where a line may end (`Allowed`) or has to (`Required`), ascending. The spaces before a place belong to the line that ends there. `Required` comes after a line feed and its
 like, and at the end of the text. So a text that ends in a line feed and one that does not both end with one such entry, and an empty text has none.
@@ -142,10 +151,10 @@ fn breaks_between_clusters(text: &str) -> Vec<(usize, Break)> {
 | | |
 |---|---|
 | Length of a text | None: bound what you read before you call |
-| Time | Linear in the text, also in long runs of flags, marks, joiners or spaces. Measured on one machine for 20 kinds of text of 200,000 characters: clusters 0.7 to 2.4 ms, words 0.4 to 1.5 ms, lines 2.2 to 5.3 ms |
+| Time | Linear in the text, also in long runs of flags, marks, joiners or spaces. Measured on one machine for 25 kinds of text of 200,000 characters: clusters 0.8 to 3.6 ms, words 0.5 to 2.3 ms, sentences 0.4 to 1.9 ms, lines 3.2 to 9.5 ms |
 | One step back | `next_back` reads the last cluster, and once the run of flags before it, which the iterator then remembers. A program that makes a new iterator for each step, as `moved` does, reads that run each time: to go back over a whole text, keep one |
-| Memory | Clusters and words take none. Lines take 4 bytes for each character and 16 for each place in the list, up to three times that while the lists grow: at most 60 for each byte of the text. For a large file, go line by line |
-| Tables | 22 KB |
+| Memory | Clusters, words and sentences take none. Lines take 4 bytes for each character and 16 for each place in the list, up to three times that while the lists grow: at most 60 for each byte of the text. For a large file, go line by line |
+| Tables | 25 KB |
 
 ## What is proved
 
@@ -159,22 +168,22 @@ fn breaks_between_clusters(text: &str) -> Vec<(usize, Break)> {
 **Only tested:** that the answers are Unicode's, and that each position lies between two characters, so a program with proofs that cuts a text there has to check it. The repository's `conformance/` runs
 
 - every property of every one of the 1,112,064 values of a `char`, against Unicode's files
-- all 853 cases of GraphemeBreakTest.txt, forwards, backwards and by `ClusterBreaker`, all 1,944 of WordBreakTest.txt, and all 19,346 of LineBreakTest.txt
-- 200,000 random texts, on which all ways to ask have to agree, and no `LineRules` but the first may end a line inside a cluster, unless it is after a space
-- the time of 20 kinds of long text
+- all 853 cases of GraphemeBreakTest.txt, forwards, backwards and by `ClusterBreaker`, all 1,944 of WordBreakTest.txt, all 512 of SentenceBreakTest.txt, and all 19,346 of LineBreakTest.txt
+- 200,000 random texts, on which all ways to ask have to agree, `sentences` has to agree with a second version that reads each rule as it is written, and no `LineRules` but the first may end a line inside a cluster, unless it is after a space
+- the time of 25 kinds of long text
 
 Rattle is experimental research software: a proof is checked by that toolchain, under the assumptions that the toolchain's proof report
 states. A program built with proofs off has only the tests.
 
 ## Standard
 
-[UAX #29](https://www.unicode.org/reports/tr29/) for clusters (extended, not legacy) and words, and [UAX #14](https://www.unicode.org/reports/tr14/) for lines, for Unicode 18.0.0, both with their default rules.
+[UAX #29](https://www.unicode.org/reports/tr29/) for clusters (extended, not legacy), words and sentences, and [UAX #14](https://www.unicode.org/reports/tr14/) for lines, for Unicode 18.0.0, both with their default rules.
 
 A later Unicode can change answers, mostly for code points that had no character before.
 
 ## What it does not do
 
-- Sentences.
+- Abbreviations, after which a full stop ends no sentence.
 - Words of languages that need a dictionary, Chinese and Japanese among them: each ideograph is a part of its own.
 - Rules of one language, hyphenation, and the width of a character.
 - Wrapping itself: `wrapped` is an example.

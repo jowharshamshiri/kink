@@ -8,7 +8,7 @@ pub from Rattle.core.specs.Traits.Iterator use Lifted
 pub from Rattle.core.specs.Traits.Iterator.Ending use endless
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Traits.Iterator.Ending use Remaining
-from Rattle.kink.types use cluster-Clusters, word-Words
+from Rattle.kink.types use cluster-Clusters, sentence-Sentences, word-Words
 from RattleGenerated.Prelude use List, None, Option, Some, length, ℕ, ⊤, ◌++◌, ◌<◌, ◌≡◌
 
 abbrev pub Leaves_less : {A : Type 0} → (before : ℕ) → Option A → (after : ℕ) → Type 0
@@ -29,6 +29,15 @@ Gives_word before it after = Leaves_less (length before.left.now) it (length aft
 
 abbrev pub words_left {ℓ} : {A : Type 0} → Remaining (Lifted {ℓ} (Gives_word {A = A}))
 words_left = record {
+  at_most = λ it. length it.left.now;
+  shrinks = λ before x after step _. let it = step.lower in grind auto;
+}
+
+abbrev pub Gives_sentence : {A : Type 0} → sentence-Sentences → Option A → sentence-Sentences → Type 0
+Gives_sentence before it after = Leaves_less (length before.left.now) it (length after.left.now)
+
+abbrev pub sentences_left {ℓ} : {A : Type 0} → Remaining (Lifted {ℓ} (Gives_sentence {A = A}))
+sentences_left = record {
   at_most = λ it. length it.left.now;
   shrinks = λ before x after step _. let it = step.lower in grind auto;
 }

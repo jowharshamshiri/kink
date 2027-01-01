@@ -7,13 +7,13 @@
 #![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
-use kink::{Break, ClusterBreaker, Letters, LineRules, UNICODE_VERSION, breaks_before, clusters, line_breaks, words};
+use kink::{Break, ClusterBreaker, Letters, LineRules, UNICODE_VERSION, breaks_before, clusters, line_breaks, sentences, words};
 
 pub fn version() -> u8 {
     UNICODE_VERSION.0
 }
 
-/// The bytes of all clusters and words, which a loop goes over, and of those at the ends.
+/// The bytes of all clusters, words and sentences, which a loop goes over, and of those at the ends.
 pub fn parts(text: &str) -> usize {
     let mut bytes: usize = 0;
     for (_, cluster) in clusters(text) {
@@ -24,6 +24,9 @@ pub fn parts(text: &str) -> usize {
     }
     for (at, word) in words(text) {
         bytes = bytes.saturating_add(word.len()).saturating_add(at);
+    }
+    for (at, sentence) in sentences(text) {
+        bytes = bytes.saturating_add(sentence.len()).saturating_add(at);
     }
     if let Some((at, _)) = clusters(text).nth(20) {
         bytes = bytes.saturating_add(at);
